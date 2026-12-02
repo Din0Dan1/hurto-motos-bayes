@@ -43,32 +43,6 @@ theme_set(theme_minimal())   # estilo limpio para todos los gráficos del docume
 **Pregunta:** ¿cómo ha cambiado el número de robos de moto en Medellín entre 2012 y 2022?
 
 ```{r}
-ggplot(por_anio, aes(x = anio, y = n, color = zona, group = zona)) +
-  geom_line(linewidth = 1) +
-  geom_point(size = 2.5) +
-  facet_wrap(~ zona, nrow = 1, scales = "free_y") +
-  scale_color_manual(values = c(
-    "Comunas" = "#64AC59",
-    "Corregimientos" = "#A6739B"
-  )) +
-  scale_x_continuous(breaks = 2012:2022) +
-  labs(
-    x = "Año",
-    y = "Robos de moto",
-    title = "Robos de moto por año según zona",
-    subtitle = "Medellín, 2012-2022",
-    caption = "Escalas verticales distintas"
-  ) +
-  theme_dark() +
-  theme(
-    legend.position = "none",
-    strip.text = element_text(face = "bold", size = 12),
-    plot.title = element_text(face = "bold"),
-    panel.grid.minor = element_blank()
-  )
-```
-
-```{r}
 library(dplyr)
 library(ggplot2)
 library(here)
@@ -158,10 +132,6 @@ Los robos se reparten de forma casi uniforme entre los meses: cada mes tiene ent
 ## 2. Perfil del robo
 
 ### Con y sin violencia
-
-```{r}
-unique(hurtos$violencia)
-```
 
 ```{r}
 violencia_anio <- hurtos |>
@@ -311,7 +281,7 @@ ggsave(here("resultados", "figuras", "robos_comuna.png"),
 
 ```{r}
 #| include: false
-pct_c10 <- round(total_comuna$total[total_comuna$comuna == "La Candelaria"] / sum(total_comuna$total) * 100, 1)
+pct_c10 <- round(robos_comuna$total[robos_comuna$comuna == "La Candelaria"] / sum(robos_comuna$total) * 100, 1)
 ```
 
 La comuna 10 (La Candelaria, el centro de la ciudad) concentra el `r pct_c10` % de los robos, y varias de las unidades con más robos están en ella o junto a ella. Esto sugiere que los robos ocurren donde se concentra la actividad diaria (comercio, trabajo, tránsito) y no necesariamente donde viven las víctimas; esta es una limitación de trabajar con el estrato, que describe las viviendas residenciales.
@@ -443,8 +413,8 @@ razon_med <- round(median(disp_unidad$varianza / disp_unidad$media), 1)
 
 **Evidencia:**
 
-- Entre unidades de un mismo estrato, la varianza es entre `r round(min(dispersion_estrato$razon), 1)` y `r round(max(dispersion_estrato$razon), 1)` veces la media. Esta dispersión refleja, en buena parte, que las unidades de un mismo estrato son muy distintas entre sí.
-- Incluso dentro de una misma unidad, de un año a otro, la varianza supera a la media en el `r pct_sobre` % de las unidades, y en la unidad típica es `r razon_med` veces la media. En el gráfico, casi todos los puntos quedan por encima de la línea punteada.
+-   Entre unidades de un mismo estrato, la varianza es entre `r round(min(dispersion_estrato$razon), 1)` y `r round(max(dispersion_estrato$razon), 1)` veces la media. Esta dispersión refleja, en buena parte, que las unidades de un mismo estrato son muy distintas entre sí.
+-   Incluso dentro de una misma unidad, de un año a otro, la varianza supera a la media en el `r pct_sobre` % de las unidades, y en la unidad típica es `r razon_med` veces la media. En el gráfico, casi todos los puntos quedan por encima de la línea punteada.
 
 La varianza es mayor que la media en los dos niveles. Esto anticipa que un modelo Poisson subestimará la incertidumbre, y justifica usar una verosimilitud Binomial Negativa. Además, la diferencia entre los dos niveles sugiere que una parte de la variación se debe a diferencias persistentes entre unidades, que un modelo jerárquico o espacial puede capturar.
 
@@ -520,6 +490,8 @@ moran_residuos
 El índice sobre los residuos baja a `r round(moran_residuos$estimate[1], 2)`, pero sigue siendo positivo y significativo (valor *p* = `r format.pval(moran_residuos$p.value, digits = 2)`). El estrato explica una parte del agrupamiento, pero no todo: queda una estructura espacial adicional, posiblemente asociada a la cercanía al centro o a las vías principales. Esto motiva incluir un efecto espacial en el modelo.
 
 ```{r}
+#| eval: false
+#| include: false
 grafico_robos <- ggplot(
   filter(datos_moran, panel == "Robos (log)"),
   aes(x = x, y = y)
@@ -573,10 +545,10 @@ grafico_residuos
 
 El análisis descriptivo deja cuatro hallazgos:
 
-- **Forma de U invertida por estrato.** Entre las zonas con estratificación urbana, las unidades de estrato 3 y 4 son las que más robos tienen en promedio; las de estrato 1 y 6, las que menos. Son conteos, no tasas: parte de la diferencia puede venir del tamaño de cada unidad.
-- **Concentración.** La mitad de los robos ocurre en 58 de las 330 unidades, sobre todo en el centro.
-- **Sobredispersión.** La varianza de los conteos es mucho mayor que su media, así que un modelo Poisson no es adecuado; usaremos la Binomial Negativa.
-- **Dependencia espacial.** Las unidades vecinas tienen conteos parecidos (I de Moran = `r round(moran_robos$estimate[1], 2)`). Después de quitar el efecto del estrato y la zona, el parecido baja a `r round(moran_residuos$estimate[1], 2)`, pero no desaparece.
+-   **Forma de U invertida por estrato.** Entre las zonas con estratificación urbana, las unidades de estrato 3 y 4 son las que más robos tienen en promedio; las de estrato 1 y 6, las que menos. Son conteos, no tasas: parte de la diferencia puede venir del tamaño de cada unidad.
+-   **Concentración.** La mitad de los robos ocurre en 58 de las 330 unidades, sobre todo en el centro.
+-   **Sobredispersión.** La varianza de los conteos es mucho mayor que su media, así que un modelo Poisson no es adecuado; usaremos la Binomial Negativa.
+-   **Dependencia espacial.** Las unidades vecinas tienen conteos parecidos (I de Moran = `r round(moran_robos$estimate[1], 2)`). Después de quitar el efecto del estrato y la zona, el parecido baja a `r round(moran_residuos$estimate[1], 2)`, pero no desaparece.
 
 A partir de esto planteamos dos preguntas: (Reformular)
 
