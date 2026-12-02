@@ -64,3 +64,4 @@ consultar_unidad <- function(f) {
 resultado <- do.call(rbind, lapply(unidades$features, consultar_unidad))  # una consulta por unidad (tarda 1 o 2 minutos)
 
 write.csv(resultado, here("datos", "crudos", "estrato_por_unidad.csv"), row.names = FALSE)
+

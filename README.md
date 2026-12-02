@@ -70,3 +70,8 @@ Cada documento genera un `.html` con el informe. Los `.html`, los datos procesad
 - **Cada decisión de limpieza se documenta** en el propio documento con el esquema pregunta → evidencia → decisión.
 - **Git:** hacer *Pull* antes de empezar a trabajar y *Commit* + *Push* al terminar. Para evitar conflictos, no editar el mismo documento al mismo tiempo.
 - **El mapa** (`resultados/figuras/RobosAniovs_estratos.png`) se hace en ArcGIS a partir de `resultados/mapa_robos.gpkg`. Como no se puede regenerar con código, la imagen sí se sube a GitHub.
+
+
+
+
+

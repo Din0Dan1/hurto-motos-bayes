@@ -43,6 +43,71 @@ theme_set(theme_minimal())   # estilo limpio para todos los gráficos del docume
 **Pregunta:** ¿cómo ha cambiado el número de robos de moto en Medellín entre 2012 y 2022?
 
 ```{r}
+ggplot(por_anio, aes(x = anio, y = n, color = zona, group = zona)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  facet_wrap(~ zona, nrow = 1, scales = "free_y") +
+  scale_color_manual(values = c(
+    "Comunas" = "#64AC59",
+    "Corregimientos" = "#A6739B"
+  )) +
+  scale_x_continuous(breaks = 2012:2022) +
+  labs(
+    x = "Año",
+    y = "Robos de moto",
+    title = "Robos de moto por año según zona",
+    subtitle = "Medellín, 2012-2022",
+    caption = "Escalas verticales distintas"
+  ) +
+  theme_dark() +
+  theme(
+    legend.position = "none",
+    strip.text = element_text(face = "bold", size = 12),
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(here)
+
+hurtos <- read.csv(here("datos", "procesados", "hurtos_limpio.csv"),
+                   colClasses = c(codigo_barrio = "character"))
+tabla  <- read.csv(here("datos", "procesados", "tabla_analisis.csv"),
+                   colClasses = c(codigo_barrio = "character"))
+
+
+# Área de cada unidad según su código:
+# corregimientos = códigos que empiezan por 50, 60, 70, 80 o 90 (veredas),
+# más las cabeceras (AUC) y las áreas de expansión (AE)
+areas <- tabla |>
+  distinct(codigo_barrio) |>
+  mutate(area = ifelse(grepl("^[5-9]0", codigo_barrio) | grepl("^(AE|AUC)", codigo_barrio),
+                       "Corregimientos", "Comunas"))
+
+robos_area <- hurtos |>
+  inner_join(areas, by = "codigo_barrio") |>     # deja fuera los robos sin ubicación
+  count(anio, area)
+
+ggplot(robos_area, aes(x = anio, y = n, colour = area)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2.2) +
+  facet_wrap(~ area, scales = "free_y") +        # un panel por área, cada uno con su escala
+  scale_colour_manual(values = c("Comunas" = "#F49335", "Corregimientos" = "#49A4B9"),
+                      guide = "none") +          # sin leyenda: el título del panel ya lo dice
+  scale_x_continuous(breaks = seq(2012, 2022, 2)) +
+  expand_limits(y = 0) +                         # el eje vertical arranca en 0
+  labs(x = "Año", y = "Robos de moto") +
+  theme_minimal(base_size = 13) +
+  theme(strip.text = element_text(face = "bold", size = 13),
+        panel.grid.minor = element_blank())
+```
+
+\
+
+```{r}
 por_anio <- hurtos |> count(anio)                    # robos por año en toda la ciudad
 
 ggplot(por_anio, aes(x = anio, y = n)) +
@@ -64,17 +129,28 @@ En el periodo se registraron `r format(nrow(hurtos), big.mark = " ")` robos de m
 
 ```{r}
 #| fig-cap: "Robos de moto por mes del año, acumulados 2012-2022. Fuente: MEData."
+
 por_mes <- hurtos |>
-  count(mes) |>                                           # robos de cada mes, sumando los 11 años
-  mutate(pct = n / sum(n) * 100)                          # % del total
+  count(mes) |>
+  mutate(pct = n / sum(n) * 100)
 
 ggplot(por_mes, aes(x = factor(mes), y = n)) +
-  geom_col(fill = "#E67E22") +
-    expand_limits(y = c(0,5000)) +
-  geom_hline(yintercept = sum(por_mes$n) / 12, linetype = "dashed") +   # lo esperado si todos los meses fueran iguales
+  geom_col(fill = "#4E9D53", color = "black", linewidth = 0.3) +
+  expand_limits(y = c(0, 5000)) +
+  geom_hline(yintercept = sum(por_mes$n) / 12, linetype = "dashed") +
   scale_x_discrete(labels = c("Ene", "Feb", "Mar", "Abr", "May", "Jun",
                               "Jul", "Ago", "Sep", "Oct", "Nov", "Dic")) +
-  labs(x = "Mes", y = "Robos de moto (2012-2022)")
+  labs(
+    x = "Mes",
+    y = "Robos de moto (2012-2022)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(size = 11),  # Nombres de los meses
+    axis.text.y = element_text(size = 11),  # Números del eje vertical
+    axis.title.x = element_text(size = 12), # Título eje horizontal
+    axis.title.y = element_text(size = 12)  # Título eje vertical
+  )
 ```
 
 Los robos se reparten de forma casi uniforme entre los meses: cada mes tiene entre el `r round(min(por_mes$pct), 1)` % y el `r round(max(por_mes$pct), 1)` % del total, cerca del 8.3 % que tendría cada uno si todos fueran iguales (línea punteada). No hay una estacionalidad marcada.
@@ -84,18 +160,50 @@ Los robos se reparten de forma casi uniforme entre los meses: cada mes tiene ent
 ### Con y sin violencia
 
 ```{r}
+unique(hurtos$violencia)
+```
+
+```{r}
 violencia_anio <- hurtos |>
   filter(!is.na(violencia)) |>
   count(anio, violencia) |>
   group_by(anio) |>
-  mutate(pct = n / sum(n) * 100) |>                   # % de cada tipo dentro de cada año
+  mutate(pct = n / sum(n) * 100) |>
   ungroup()
 
 ggplot(violencia_anio, aes(x = anio, y = pct, fill = violencia)) +
-  geom_col() +                                        # barras apiladas que suman 100 % cada año
+  geom_col(color = "black", linewidth = 0.3) +
   scale_x_continuous(breaks = 2012:2022) +
-  labs(x = "Año", y = "% de los robos", fill = NULL,
-       title = "Composición de los robos de moto según violencia")
+  scale_fill_manual(
+    values = c(
+      "Con violencia" = "#E03A42",
+      "Sin violencia" = "#4E9D53"
+    ),
+    breaks = c("Con violencia", "Sin violencia"),
+    labels = c(
+      "Con violencia" = "Violencia",
+      "Sin violencia" = "Sin violencia"
+    ),
+    guide = guide_legend()
+  ) +
+  labs(
+    x = "Año",
+    y = "% de los robos",
+    fill = NULL,
+    title = "Composición de los robos de moto según violencia"
+  ) +
+  theme_minimal(base_size = 15) +
+  theme(
+    legend.position = "right",
+    axis.text.x = element_text(size = 10),
+    axis.text.y = element_text(size = 12),
+    axis.title.x = element_text(size = 14),
+    axis.title.y = element_text(size = 14),
+    plot.title = element_text(size = 15, face = "bold"),
+    legend.text = element_text(size = 13),
+    panel.grid.minor = element_blank()
+  )
+
 ```
 
 ```{r}
@@ -111,7 +219,8 @@ La composición del robo cambió por completo en el periodo: los robos con viole
 pct_hombres <- round(mean(hurtos$sexo == "Hombre", na.rm = TRUE) * 100, 1)
 
 ggplot(hurtos, aes(x = edad)) +
-  geom_histogram(binwidth = 2) +                      # barras de 2 años de ancho
+  geom_histogram(binwidth = 2, fill = "#4E9D53",color = "black",
+    linewidth = 0.3) +                      # barras de 2 años de ancho
   labs(x = "Edad de la víctima", y = "Robos",
        title = "Edad de las víctimas")
 ```
@@ -165,14 +274,39 @@ total_unidad |>
 Por comuna y corregimiento:
 
 ```{r}
-total_comuna <- total_unidad |>
-  group_by(comuna) |>
-  summarise(total = sum(total), .groups = "drop")
+library(dplyr)
+library(ggplot2)
+library(here)
+library(sf)
 
-ggplot(total_comuna, aes(x = total, y = reorder(comuna, total))) +   # ordenadas por número de robos
-  geom_col() +
-  labs(x = "Robos en 2012-2022", y = NULL,
-       title = "Robos de moto por comuna y corregimiento")
+tabla <- read.csv(here("datos", "procesados", "tabla_analisis.csv"),
+                  colClasses = c(codigo_barrio = "character"))
+
+# Nombre de la comuna o corregimiento de cada unidad, tomado de la capa
+capa <- st_read(here("datos", "crudos", "barrios.geojson"), quiet = TRUE) |>
+  st_drop_geometry() |>                                   # solo la tabla, sin polígonos
+  select(codigo, comuna = nombre_comuna_corregimiento)
+
+robos_comuna <- tabla |>
+  left_join(capa, by = c("codigo_barrio" = "codigo")) |>
+  mutate(area = ifelse(grepl("^[5-9]0", codigo_barrio) | grepl("^(AE|AUC)", codigo_barrio),
+                       "Corregimientos", "Comunas"),
+         comuna = sub("Corregimiento de ", "", comuna)) |>  # nombres más cortos
+  group_by(comuna, area) |>
+  summarise(robos = sum(n), .groups = "drop")
+
+ggplot(robos_comuna, aes(x = robos, y = reorder(comuna, robos), fill = area)) +
+  geom_col(color = "black", linewidth = 0.3) +
+  scale_fill_manual(values = c("Comunas" = "#B57FA4", "Corregimientos" = "#5AA354"),
+                    name = NULL) +
+  labs(x = "Robos 2012-2022", y = NULL) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "top",
+        axis.text.y = element_text(size = 10),
+        panel.grid.minor = element_blank())
+
+ggsave(here("resultados", "figuras", "robos_comuna.png"),
+       width = 8, height = 5.2, dpi = 300, bg = "white")
 ```
 
 ```{r}
@@ -218,7 +352,7 @@ Las zonas educativas concentran `r robos_actividad$robos[robos_actividad$activid
 
 ```{r}
 ggplot(tabla, aes(x = estrato_moda, y = n)) +   # el estrato es texto, así que ggplot ya lo trata como categoría
-  geom_boxplot() +
+  geom_boxplot(fill = "#8DC967") +
   labs(x = "Estrato moda de la unidad", y = "Robos por unidad y año",
        title = "Robos de moto por unidad y año, según estrato")
 ```
@@ -274,18 +408,31 @@ dispersion_estrato
 Luego, dentro de cada unidad, a lo largo de los 11 años:
 
 ```{r}
+library(dplyr)
+library(ggplot2)
+library(here)
+
+tabla <- read.csv(here("datos", "procesados", "tabla_analisis.csv"),
+                  colClasses = c(codigo_barrio = "character", estrato_moda = "character"))
+
+# Media y varianza de los robos de cada unidad a lo largo de los 11 años
 disp_unidad <- tabla |>
   group_by(codigo_barrio) |>
-  summarise(media = mean(n), varianza = var(n), .groups = "drop") |>
-  filter(media > 0)                            # se excluyen las unidades sin robos (media y varianza 0)
+  summarise(media = mean(n), varianza = var(n)) |>
+  filter(media > 0, varianza > 0)                 # la escala log no admite ceros
 
 ggplot(disp_unidad, aes(x = media, y = varianza)) +
-  geom_point(alpha = 0.5) +                    # puntos semitransparentes para ver dónde se acumulan
-  geom_abline(intercept = 0, slope = 1, linetype = "dashed") +   # línea varianza = media (supuesto Poisson)
-  scale_x_log10() +
-  scale_y_log10() +                            # escala logarítmica
-  labs(x = "Media de robos por año", y = "Varianza de robos por año",
-       title = "Media y varianza de los robos en cada unidad")
+  geom_point(colour = "#B57FA9", alpha = 0.7, size = 1.8) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed") +   # varianza = media (lo que supone Poisson)
+  annotate("text", x = 0.25, y = 0.12, label = "varianza = media", hjust = 0, size = 3.8) +
+  scale_x_log10(labels = scales::label_number(drop0trailing = TRUE)) +
+  scale_y_log10(labels = scales::label_number(big.mark = " ", drop0trailing = TRUE)) +
+  labs(x = "Media anual de robos (escala log)", y = "Varianza anual (escala log)") +
+  theme_minimal(base_size = 13) +
+  theme(panel.grid.minor = element_blank())
+
+ggsave(here("resultados", "figuras", "dispersion.png"),
+       width = 7.5, height = 4.6, dpi = 300, bg = "white")
 ```
 
 ```{r}
@@ -371,6 +518,56 @@ moran_residuos
 ```
 
 El índice sobre los residuos baja a `r round(moran_residuos$estimate[1], 2)`, pero sigue siendo positivo y significativo (valor *p* = `r format.pval(moran_residuos$p.value, digits = 2)`). El estrato explica una parte del agrupamiento, pero no todo: queda una estructura espacial adicional, posiblemente asociada a la cercanía al centro o a las vías principales. Esto motiva incluir un efecto espacial en el modelo.
+
+```{r}
+grafico_robos <- ggplot(
+  filter(datos_moran, panel == "Robos (log)"),
+  aes(x = x, y = y)
+) +
+  geom_hline(yintercept = 0, colour = "grey60") +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_point(colour = "#5AA354", alpha = 0.6, size = 1.5) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE,
+              colour = "#B57FA4", linewidth = 1.1) +
+  labs(
+    title = "Robos (log)",
+    x = "Valor de la unidad (centrado)",
+    y = "Promedio de sus vecinas"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(fill = "white", colour = NA),
+    plot.background = element_rect(fill = "white", colour = NA)
+  )
+
+grafico_robos
+
+grafico_residuos <- ggplot(
+  filter(datos_moran, panel == "Residuos tras estrato y zona"),
+  aes(x = x, y = y)
+) +
+  geom_hline(yintercept = 0, colour = "grey60") +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_point(colour = "#5AA354", alpha = 0.6, size = 1.5) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE,
+              colour = "#B57FA4", linewidth = 1.1) +
+  labs(
+    title = "Residuos tras estrato y zona",
+    x = "Valor de la unidad (centrado)",
+    y = "Promedio de sus vecinas"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(fill = "white", colour = NA),
+    plot.background = element_rect(fill = "white", colour = NA)
+  )
+
+grafico_residuos
+```
 
 ## 8. Preguntas de investigación
 
