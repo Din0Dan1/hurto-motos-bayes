@@ -32,6 +32,7 @@ hurto-motos-bayes/
 install.packages(c("dplyr", "tidyr", "here", "jsonlite", "ggplot2",
                    "sf", "spdep", "httr", "knitr", "rmarkdown"))
 ```
+- `rstan` (requiere Rtools en Windows, de la misma versión que R; en Mac, `xcode-select --install`)
 
 ## Datos de entrada
 
