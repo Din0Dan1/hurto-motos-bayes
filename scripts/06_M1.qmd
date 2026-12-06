@@ -1,0 +1,131 @@
+---
+title: "M1: Binomial Negativa"
+format: html
+editor: visual
+---
+
+```{r}
+#| include: false
+library(dplyr); library(here); library(rstan); library(ggplot2); library(sf); library(spdep); library(loo)
+options(mc.cores = parallel::detectCores())
+rstan_options(auto_write = TRUE)
+```
+
+# 1. Datos
+
+Preparados en `05_preparacion_modelos.qmd`.
+
+```{r}
+d     <- readRDS(here("resultados", "datos_modelos.rds"))
+datos <- d$stan
+tabla <- d$tabla
+X     <- datos$X
+```
+
+# 2. Ejecución del modelo en Stan
+
+```{r}
+ruta_m1 <- here("resultados", "m1.rds")
+if (file.exists(ruta_m1)) {
+  m1 <- readRDS(ruta_m1)
+} else {
+  m1 <- stan(here("stan", "m1_negbin.stan"), data = datos,
+             chains = 4, iter = 2000, seed = 2026)
+  saveRDS(m1, ruta_m1)
+}
+stopifnot(m1@par_dims$beta == ncol(X))   # si falla, m1.rds es una versión vieja (sin área): bórrenlo
+```
+
+## Diagnóstico de convergencia
+
+Criterio: R̂ \< 1,01 y ESS (bulk y tail) \> 400 (Vehtari et al., 2021).
+
+```{r}
+mon <- monitor(as.array(m1, pars = c("alpha", "beta", "phi")),
+               warmup = 0, print = FALSE)
+c(rhat_max = max(mon$Rhat),
+  bulk_min = min(mon$Bulk_ESS),
+  tail_min = min(mon$Tail_ESS))
+```
+
+## Resultados
+
+```{r}
+print(m1, pars = c("alpha", "beta", "phi"), probs = c(0.025, 0.5, 0.975))
+```
+
+```{r}
+#| include: false
+resumen_m1 <- summary(m1, pars = c("alpha", "beta", "phi"), probs = c(0.025, 0.5, 0.975))$summary
+rownames(resumen_m1)[1 + seq_len(ncol(X))] <- colnames(X)       # beta[k] -> nombre de la predictora
+raz <- function(p, q = "50%") round(exp(resumen_m1[p, q]), 1)    # razón e^beta
+```
+
+## Resultados del M1
+
+Las cadenas convergieron (todos los $\hat R \le 1{,}01$).
+
+Frente al estrato 1, una unidad de estrato 3 espera `r raz("estrato_modelo3")` veces más robos (IC 95 %: `r raz("estrato_modelo3", "2.5%")`–`r raz("estrato_modelo3", "97.5%")`) y una de estrato 4, `r raz("estrato_modelo4")` veces más. Una de estrato 6 espera `r raz("estrato_modelo6")` veces los robos del estrato 1. Las zonas no residenciales tienen una razón de `r raz("estrato_modeloNo residencial")`.
+
+Las cabeceras y áreas de expansión tienen `r raz("cabecera_exp")` veces los robos de una comuna del mismo estrato. A igualdad de lo demás, duplicar el área de una unidad multiplica sus robos esperados por `r round(2^resumen_m1["log_area_c", "50%"], 1)`. Entre años no hay diferencias claras frente a 2012, salvo en 2022 (`r raz("anio_f2022")` veces más). La dispersión estimada ($\phi =$ `r round(resumen_m1["phi", "50%"], 2)`) confirma la sobredispersión.
+
+Estos intervalos son demasiado estrechos: el M1 trata los 11 años de cada unidad como observaciones independientes. El M2 corrige esto con un efecto propio por unidad.
+
+# 3. Visualización
+
+```{r}
+efectos_estrato <- data.frame(
+  categoria = rownames(resumen_m1),
+  inf       = exp(resumen_m1[, "2.5%"]),
+  mediana   = exp(resumen_m1[, "50%"]),
+  sup       = exp(resumen_m1[, "97.5%"])
+) |>
+  filter(grepl("^estrato_modelo", categoria)) |>
+  mutate(categoria = sub("estrato_modelo", "", categoria))
+
+ggplot(efectos_estrato, aes(x = mediana, y = categoria)) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  geom_pointrange(aes(xmin = inf, xmax = sup)) +
+  scale_x_log10() +
+  labs(x = "Razón de robos frente al estrato 1 (escala log)", y = "Estrato") +
+  theme_minimal(base_size = 13)
+```
+
+## Residuos por unidad
+
+```{r}
+post <- rstan::extract(m1, pars = c("alpha", "beta"))
+eta  <- X %*% t(post$beta)                    # una columna por muestra
+eta  <- sweep(eta, 2, post$alpha, "+")        # + alpha
+tabla$esperado <- rowMeans(exp(eta))          # media posterior de mu
+
+residuos <- tabla |>
+  group_by(codigo_barrio) |>
+  summarise(observado = sum(n), esperado = sum(esperado)) |>
+  mutate(razon = observado / esperado)        # > 1: más robos de los que predice el M1
+```
+
+```{r}
+mapa_res <- d$capa_m |>                       # ya ordenada como unidad
+  select(codigo) |>
+  inner_join(residuos, by = c("codigo" = "codigo_barrio"))
+
+ggplot(mapa_res) +
+  geom_sf(aes(fill = log2(pmax(razon, 1/8))), colour = "grey60", linewidth = 0.1) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
+                       limits = c(-3, 3), oob = scales::squish,
+                       breaks = -3:3, labels = c("1/8", "1/4", "1/2", "1", "2", "4", "8"),
+                       name = "Observado /\nesperado") +
+  theme_void()
+
+# ¿Los residuos se agrupan en el espacio? (mismo grafo que M3)
+pesos <- mat2listw(d$A, style = "W")
+moran.test(log((mapa_res$observado + 0.5) / (mapa_res$esperado + 0.5)), pesos)
+```
+
+# 4. Guardar el LOO
+
+```{r}
+loo_m1 <- loo(m1)
+saveRDS(loo_m1, here("resultados", "loo_m1.rds"))
+```

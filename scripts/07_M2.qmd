@@ -1,0 +1,92 @@
+---
+title: "M2: NegBin con efecto aleatorio por unidad"
+format: html
+editor: visual
+---
+
+```{r}
+#| include: false
+library(here); library(dplyr); library(rstan); library(ggplot2); library(sf); library(spdep); library(loo)
+options(mc.cores = parallel::detectCores())
+rstan_options(auto_write = TRUE)
+```
+
+# 1. Datos
+
+Preparados en `05_preparacion_modelos.qmd` (misma `X`, con área, e índice `unidad`).
+
+```{r}
+d     <- readRDS(here("resultados", "datos_modelos.rds"))
+datos <- d$stan
+tabla <- d$tabla
+X     <- datos$X
+```
+
+# 2. Correr o cargar
+
+```{r}
+ruta_m2 <- here("resultados", "m2.rds")
+if (file.exists(ruta_m2)) {
+  m2 <- readRDS(ruta_m2)
+} else {
+  m2 <- stan(here("stan", "m2_unidad.stan"), data = datos,
+             chains = 4, iter = 6000, warmup = 1000, seed = 2026)
+  saveRDS(m2, ruta_m2)
+}
+stopifnot(m2@par_dims$beta == ncol(X))   # si falla, m2.rds es una versión vieja (sin área): bórrenlo
+```
+
+## Diagnóstico de convergencia
+
+Criterio: R̂ \< 1,01 y ESS (bulk y tail) \> 400 (Vehtari et al., 2021).
+
+```{r}
+mon <- monitor(as.array(m2, pars = c("alpha", "beta", "phi", "sigma")),
+               warmup = 0, print = FALSE)
+c(rhat_max = max(mon$Rhat),
+  bulk_min = min(mon$Bulk_ESS),
+  tail_min = min(mon$Tail_ESS))
+```
+
+# 3. Resultados
+
+```{r}
+print(m2, pars = c("alpha", "beta", "phi", "sigma"), probs = c(0.025, 0.5, 0.975))
+```
+
+```{r}
+#| include: false
+resumen_m2 <- summary(m2, pars = c("alpha", "beta", "phi", "sigma"),
+                      probs = c(0.025, 0.5, 0.975))$summary
+rownames(resumen_m2)[1 + seq_len(ncol(X))] <- colnames(X)
+raz <- function(p, q = "50%") round(exp(resumen_m2[p, q]), 1)
+```
+
+# 4. Efectos de unidad
+
+$e^{u_i}$ indica cuántas veces más (o menos) robos tiene la unidad i de lo que explican su estrato, su zona, su área y el año. El Moran de $u$ mide si unidades vecinas tienen efectos parecidos, que es lo que motiva el M3.
+
+```{r}
+u_med <- apply(rstan::extract(m2, pars = "u")$u, 2, median)   # mediana posterior de cada u_j
+
+mapa_u <- d$capa_m |>                 # fila j = unidad j
+  select(codigo) |>
+  mutate(u = u_med)
+
+ggplot(mapa_u) +
+  geom_sf(aes(fill = u / log(2)), colour = "grey60", linewidth = 0.1) +   # escala log2
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
+                       limits = c(-3, 3), oob = scales::squish,
+                       breaks = -3:3, labels = c("1/8", "1/4", "1/2", "1", "2", "4", "8"),
+                       name = expression(e^{u[i]})) +
+  theme_void()
+
+moran.test(u_med, mat2listw(d$A, style = "W"))
+```
+
+# 5. Guardar el LOO
+
+```{r}
+loo_m2 <- loo(m2)
+saveRDS(loo_m2, here("resultados", "loo_m2.rds"))
+```

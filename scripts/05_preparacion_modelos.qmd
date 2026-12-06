@@ -1,0 +1,165 @@
+---
+title: "Preparación para los modelos"
+format: html
+editor: visual
+---
+
+Este script prepara, una sola vez, todo lo que necesitan M1, M2 y M3: la matriz de predictoras, el índice de cada unidad, el área y el grafo de vecinos. Así los tres modelos usan exactamente los mismos datos, y la comparación por LOO solo mide la diferencia en el efecto de unidad.
+
+```{r}
+#| include: false
+library(here); library(dplyr); library(sf); library(spdep); library(rstan)
+options(mc.cores = parallel::detectCores())    # cadenas en paralelo
+rstan_options(auto_write = TRUE)                # no recompilar cada vez
+```
+
+# 1. Leer la tabla
+
+Las columnas de código y estrato se leen como texto para no perder ceros iniciales ni convertir "No residencial" en un valor faltante.
+
+```{r}
+tabla <- read.csv(here("datos", "procesados", "tabla_analisis.csv"),
+                  colClasses = c(codigo_barrio = "character", estrato_moda = "character",
+                                 estrato_modelo = "character"))
+```
+
+# 2. Preparar las variables
+
+- El estrato pasa a factor con el estrato 1 como referencia.
+- `cabecera_exp` vale 1 en cabeceras y áreas de expansión y 0 en lo demás. No se usa `zona` completa porque el nivel "Vereda" ya está en `estrato_modelo`.
+- El año pasa a factor, para que cada año tenga su propio efecto en vez de una tendencia lineal.
+- `unidad` numera los códigos de barrio del 1 al J (en orden alfabético). Con ese índice Stan sabe a qué unidad pertenece cada fila.
+
+```{r}
+tabla <- tabla |>
+  mutate(estrato_modelo = relevel(factor(estrato_modelo), ref = "1"),
+         cabecera_exp   = as.integer(zona == "Cabecera o expansión"),
+         anio_f         = factor(anio),
+         unidad         = as.integer(factor(codigo_barrio)))
+J <- max(tabla$unidad)   # número de unidades territoriales
+J
+```
+
+# 3. Capa geográfica ordenada como `unidad`
+
+La fila j de la capa tiene que corresponder a la unidad j. Si no, el grafo de vecinos conectaría las unidades equivocadas sin ningún error visible. La capa se proyecta a MAGNA-SIRGAS Origen Nacional (EPSG:9377) para trabajar en metros.
+
+```{r}
+unidades <- tabla |> distinct(codigo_barrio, unidad) |> arrange(unidad)
+capa_sf  <- st_read(here("datos", "crudos", "barrios.geojson"), quiet = TRUE)
+capa_m   <- capa_sf[match(unidades$codigo_barrio, capa_sf$codigo), ] |>
+            st_transform(9377)
+stopifnot(nrow(capa_m) == J,
+          all(capa_m$codigo == unidades$codigo_barrio))   # si falla, el orden está mal
+```
+
+# 4. Área y matriz de predictoras
+
+Sin offset de población, el modelo compara conteos y no tasas. Para que el efecto del estrato no confunda el tamaño de la unidad, se incluye el logaritmo del área (km²) como covariable, centrado para que el intercepto siga refiriéndose a una unidad típica. Va como covariable y no como offset: un offset forzaría a que los robos fueran proporcionales al área.
+
+```{r}
+area <- tibble(codigo_barrio = capa_m$codigo,
+               log_area = log(as.numeric(st_area(capa_m)) / 1e6))   # m² -> km²
+tabla <- tabla |>
+  left_join(area, by = "codigo_barrio") |>
+  mutate(log_area_c = log_area - mean(log_area))                    # centrada
+```
+
+`model.matrix` convierte las variables en columnas numéricas (una por categoría, menos la de referencia), y `[, -1]` quita la columna del intercepto, que en Stan es `alpha`.
+
+```{r}
+X <- model.matrix(~ estrato_modelo + cabecera_exp + anio_f + log_area_c,
+                  data = tabla)[, -1]
+dim(X)        # 3630 x 19
+colnames(X)
+```
+
+# 5. Grafo de vecinos
+
+Dos unidades son vecinas si comparten borde o vértice (criterio reina). `snap = 5` tolera huecos de hasta 5 m de digitalización entre polígonos.
+
+```{r}
+nb <- poly2nb(capa_m, queen = TRUE, snap = 5)
+c(componentes = n.comp.nb(nb)$nc,    # idealmente 1 (grafo conexo)
+  islas       = sum(card(nb) == 0))  # unidades sin vecinos
+```
+
+BYM2 asume un grafo conexo (Morris et al., 2019). Si hubiera componentes sueltos, cada uno se une a la unidad más cercana del resto. Si el grafo ya es conexo, este bloque no hace nada.
+
+```{r}
+agregar_arista <- function(nb, i, j) {
+  nb[[i]] <- sort(unique(c(setdiff(nb[[i]], 0L), j)))
+  nb[[j]] <- sort(unique(c(setdiff(nb[[j]], 0L), i)))
+  nb
+}
+aristas_agregadas <- 0
+repeat {
+  comp <- n.comp.nb(nb)$comp.id
+  if (length(unique(comp)) == 1) break                    # conexo: se termina
+  grande <- as.integer(names(which.max(table(comp))))     # componente principal
+  c2 <- setdiff(unique(comp), grande)[1]                  # un componente suelto
+  a <- which(comp == c2); b <- which(comp != c2)
+  d <- matrix(as.numeric(st_distance(capa_m[a, ], capa_m[b, ])), nrow = length(a))
+  k <- which(d == min(d), arr.ind = TRUE)[1, ]            # par más cercano
+  nb <- agregar_arista(nb, a[k[1]], b[k[2]])
+  aristas_agregadas <- aristas_agregadas + 1
+}
+aristas_agregadas   # se reporta en el informe
+```
+
+Stan recibe el grafo como lista de aristas: cada par de vecinos una sola vez, con `node1 < node2`.
+
+```{r}
+pares <- do.call(rbind, lapply(seq_along(nb), \(i) cbind(i, nb[[i]])))
+pares <- pares[pares[, 1] < pares[, 2], ]
+node1 <- pares[, 1]; node2 <- pares[, 2]
+length(node1)       # número de pares de vecinos
+```
+
+# 6. Scaling factor
+
+BYM2 escala el componente espacial para que tenga varianza cercana a 1, como el componente no espacial. Así σ es la desviación estándar total y ρ la proporción espacial (Riebler et al., 2016). Para un grafo conexo, la inversa generalizada de Q = D − W es la covarianza del ICAR con suma cero, y el factor es la media geométrica de sus varianzas.
+
+```{r}
+A <- nb2mat(nb, style = "B")                  # W: 1 si son vecinos, 0 si no
+Q <- diag(rowSums(A)) - A                     # Q = D - W
+scaling_factor <- exp(mean(log(diag(MASS::ginv(Q)))))
+scaling_factor
+```
+
+# 7. Prueba del ICAR
+
+Se muestrea solo el prior ICAR, sin datos, para verificar el grafo: la correlación entre vecinos debe ser claramente positiva y la de no vecinos cercana a 0. No se reporta en el informe.
+
+```{r}
+ruta_icar <- here("resultados", "icar_test.rds")
+if (file.exists(ruta_icar)) {
+  cor_icar <- readRDS(ruta_icar)
+} else {
+  icar <- stan(here("stan", "icar_test.stan"),
+               data = list(J = J, N_edges = length(node1), node1 = node1, node2 = node2),
+               chains = 4, iter = 2000, seed = 2026)
+  C <- cor(as.matrix(icar, pars = "s"))                 # correlación entre unidades
+  cor_icar <- c(vecinos    = mean(C[A == 1]),
+                no_vecinos = mean(C[A == 0 & row(C) != col(C)]))
+  saveRDS(cor_icar, ruta_icar)
+}
+cor_icar
+```
+
+# 8. Guardar
+
+Una sola lista de datos sirve para los tres programas de Stan: rstan ignora los elementos que un programa no declara (a M1 le sobran `J`, `unidad` y el grafo).
+
+```{r}
+datos_modelos <- list(
+  stan   = list(N = nrow(X), K = ncol(X), X = X, y = tabla$n,
+                J = J, unidad = tabla$unidad,
+                N_edges = length(node1), node1 = node1, node2 = node2,
+                scaling_factor = scaling_factor),
+  tabla  = tabla,     # para gráficas y residuos
+  capa_m = capa_m,    # para mapas (ordenada como unidad)
+  A      = A          # matriz de vecindad, para Moran
+)
+saveRDS(datos_modelos, here("resultados", "datos_modelos.rds"))
+```
