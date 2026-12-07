@@ -95,4 +95,5 @@ if (file.exists(ruta_loo_m2)) {
   saveRDS(loo_m2, ruta_loo_m2)
 }
 print(loo_m2)
+
 ```
