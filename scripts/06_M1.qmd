@@ -126,6 +126,12 @@ moran.test(log((mapa_res$observado + 0.5) / (mapa_res$esperado + 0.5)), pesos)
 # 4. Guardar el LOO
 
 ```{r}
-loo_m1 <- loo(m1)
-saveRDS(loo_m1, here("resultados", "loo_m1.rds"))
+ruta_loo_m1 <- here("resultados", "loo_m1.rds")
+if (file.exists(ruta_loo_m1)) {
+  loo_m1 <- readRDS(ruta_loo_m1)
+} else {
+  loo_m1 <- loo(m1)
+  saveRDS(loo_m1, ruta_loo_m1)
+}
+print(loo_m1)
 ```

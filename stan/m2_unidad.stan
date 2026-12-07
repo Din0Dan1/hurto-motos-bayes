@@ -17,7 +17,7 @@ data {
 
 parameters {
   // Y_n ~ Negbin(mu_n, phi)
-  // log(mu_n) = alpha + X_n*beta
+  // log(mu_n) = alpha + X_n*beta + u[unidad];
   
   // intercepto: alpha
   real alpha;

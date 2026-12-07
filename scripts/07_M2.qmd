@@ -87,6 +87,12 @@ moran.test(u_med, mat2listw(d$A, style = "W"))
 # 5. Guardar el LOO
 
 ```{r}
-loo_m2 <- loo(m2)
-saveRDS(loo_m2, here("resultados", "loo_m2.rds"))
+ruta_loo_m2 <- here("resultados", "loo_m2.rds")
+if (file.exists(ruta_loo_m2)) {
+  loo_m2 <- readRDS(ruta_loo_m2)
+} else {
+  loo_m2 <- loo(m2, moment_match = TRUE)   # corrige las 2 observaciones con k alto
+  saveRDS(loo_m2, ruta_loo_m2)
+}
+print(loo_m2)
 ```

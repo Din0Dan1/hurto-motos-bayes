@@ -90,7 +90,12 @@ ggplot(mapa_ef) +
 # 5. Guardar el LOO
 
 ```{r}
-loo_m3 <- loo(m3)
+ruta_loo_m3 <- here("resultados", "loo_m3.rds")
+if (file.exists(ruta_loo_m3)) {
+  loo_m3 <- readRDS(ruta_loo_m3)
+} else {
+  loo_m3 <- loo(m3, moment_match = TRUE)   # corrige las 2 observaciones con k alto
+  saveRDS(loo_m3, ruta_loo_m3)
+}
 print(loo_m3)
-saveRDS(loo_m3, here("resultados", "loo_m3.rds"))
 ```
