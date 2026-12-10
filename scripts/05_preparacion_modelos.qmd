@@ -25,10 +25,10 @@ tabla <- read.csv(here("datos", "procesados", "tabla_analisis.csv"),
 
 # 2. Preparar las variables
 
-- El estrato pasa a factor con el estrato 1 como referencia.
-- `cabecera_exp` vale 1 en cabeceras y áreas de expansión y 0 en lo demás. No se usa `zona` completa porque el nivel "Vereda" ya está en `estrato_modelo`.
-- El año pasa a factor, para que cada año tenga su propio efecto en vez de una tendencia lineal.
-- `unidad` numera los códigos de barrio del 1 al J (en orden alfabético). Con ese índice Stan sabe a qué unidad pertenece cada fila.
+-   El estrato pasa a factor con el estrato 1 como referencia.
+-   `cabecera_exp` vale 1 en cabeceras y áreas de expansión y 0 en lo demás. No se usa `zona` completa porque el nivel "Vereda" ya está en `estrato_modelo`.
+-   El año pasa a factor, para que cada año tenga su propio efecto en vez de una tendencia lineal.
+-   `unidad` numera los códigos de barrio del 1 al J (en orden alfabético). Con ese índice Stan sabe a qué unidad pertenece cada fila.
 
 ```{r}
 tabla <- tabla |>
