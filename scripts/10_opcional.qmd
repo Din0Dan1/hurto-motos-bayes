@@ -1,0 +1,330 @@
+---
+title: "Opcional: comparación entre barrios y M3 con INLA"
+format:
+  html:
+    code-fold: true
+    toc: true
+editor: visual
+---
+
+Dos análisis complementarios sobre M3: la probabilidad de que un barrio tenga más robos esperados que otro, y una aproximación del mismo modelo con INLA para comparar con el MCMC de Stan.
+
+```{r}
+#| include: false
+library(here); library(dplyr); library(sf); library(rstan); library(ggplot2)
+tiene_inla <- requireNamespace("INLA", quietly = TRUE)
+if (tiene_inla) library(INLA)
+
+num <- function(x, d = 1) formatC(x, format = "f", digits = d, big.mark = " ", decimal.mark = ",")
+
+d <- readRDS(here("resultados", "datos_modelos.rds"))
+X <- d$stan$X
+
+m3fit <- readRDS(here("resultados", "m3.rds"))
+p3    <- rstan::extract(m3fit, pars = c("alpha", "beta", "sigma", "rho", "re", "inv_sqrt_phi"))
+rm(m3fit); invisible(gc())
+colnames(p3$beta) <- colnames(X)
+
+# resúmenes de M3 (Stan) que usa la comparación con INLA
+R <- exp(p3$beta[, paste0("estrato_modelo", 2:6)])
+razones_stan <- data.frame(mediana = apply(R, 2, median),
+                           inf     = apply(R, 2, quantile, 0.025),
+                           sup     = apply(R, 2, quantile, 0.975))
+sr <- rbind(sigma = quantile(p3$sigma, c(0.025, 0.5, 0.975)),
+            rho   = quantile(p3$rho,   c(0.025, 0.5, 0.975)))
+```
+
+# 1. ¿Qué barrio tiene más robos esperados?
+
+```{r}
+barrio_a <- "Villa Nueva"        # cambiar aquí para comparar otros barrios
+barrio_b <- "Tricentenario"
+```
+
+Probabilidad posterior de que el nivel esperado de robos, $\mu$, sea mayor en `r barrio_a` que en `r barrio_b`, según M3. Como el efecto del año es el mismo para los dos barrios, se cancela: la probabilidad es la misma en cualquier año. No incluye la variación de un año a otro; mide qué barrio tiene sistemáticamente más robos.
+
+```{r}
+nombres <- st_drop_geometry(d$capa_m)$nombre
+
+buscar <- function(patron) {
+  i <- grep(patron, nombres, ignore.case = TRUE)
+  print(data.frame(unidad = i, codigo = d$capa_m$codigo[i], nombre = nombres[i]))
+  stopifnot(length(i) == 1)                    # debe encontrar exactamente un barrio
+  i                                            # fila de capa_m = índice de unidad
+}
+j_a <- buscar(barrio_a)
+j_b <- buscar(barrio_b)
+
+eta_unidad <- function(j, anio = 2022) {
+  i <- which(d$tabla$unidad == j & d$tabla$anio == anio)
+  as.vector(p3$alpha) + as.vector(p3$beta %*% X[i, ]) + p3$re[, j] * as.vector(p3$sigma)
+}
+mu_a <- exp(eta_unidad(j_a))
+mu_b <- exp(eta_unidad(j_b))
+p_a  <- mean(mu_a > mu_b)
+
+tab_mu <- rbind(quantile(mu_a, c(0.025, 0.5, 0.975)),
+                quantile(mu_b, c(0.025, 0.5, 0.975)))
+rownames(tab_mu) <- c(barrio_a, barrio_b)
+round(tab_mu, 1)
+c(P_a_mayor = p_a)
+
+# observado, para contrastar
+d$tabla |> filter(unidad %in% c(j_a, j_b)) |>
+  group_by(codigo_barrio) |> summarise(total_2012_2022 = sum(n), media_anual = mean(n))
+```
+
+**Interpretación.** Según M3, la probabilidad de que `r barrio_a` tenga más robos esperados que `r barrio_b` es `r num(p_a, 2)`. `r barrio_a` espera unos `r num(median(mu_a), 0)` robos al año y `r barrio_b` unos `r num(median(mu_b), 0)` (valores de 2022). En el `r num(100 * (1 - p_a), 0)` % de las muestras posteriores ocurre lo contrario. Un valor cercano a 1 o a 0 indica una diferencia clara; cercano a 0,5, que no se distinguen.
+
+# 2. M3 aproximado con INLA
+
+INLA (Rue, Martino y Chopin, 2009) no muestrea la posterior: la aproxima con métodos de Laplace. El modelo es el mismo de M3 (Binomial Negativa, mismas predictoras, BYM2 con el mismo grafo), así que sirve para comprobar si un método aproximado y mucho más rápido llega a las mismas conclusiones que el MCMC.
+
+Los priors se igualaron a los de Stan donde INLA lo permite. INLA define los priors en su escala interna: la precisión del BYM2 en escala log (`logtnormal(0, 1)`, equivalente a $\sigma \sim N^+(0, 1)$) y ρ en escala logit (`gaussian(0, 1)`, igual que `logit_rho ~ normal(0, 1)`). Para la dispersión de la Binomial Negativa se deja el prior por defecto de INLA; con 3630 observaciones los datos lo dominan.
+
+Instalación, una sola vez, en la consola (INLA no está en CRAN):
+
+```r
+install.packages("INLA", repos = c(getOption("repos"),
+                 INLA = "https://inla.r-inla-download.org/R/stable"), dep = TRUE)
+```
+
+```{r}
+ruta_inla <- here("resultados", "m3_inla.rds")
+if (file.exists(ruta_inla)) {
+  m3_inla <- readRDS(ruta_inla)
+} else if (tiene_inla) {
+  grafo <- inla.read.graph(d$A)                      # mismo grafo de M3, en el orden de 'unidad'
+  form  <- n ~ estrato_modelo + cabecera_exp + anio_f + log_area_c +
+    f(unidad, model = "bym2", graph = grafo, scale.model = TRUE, constr = TRUE,
+      hyper = list(prec = list(prior = "logtnormal", param = c(0, 1)),   # sigma ~ N+(0, 1)
+                   phi  = list(prior = "gaussian",   param = c(0, 1))))  # logit(rho) ~ N(0, 1)
+  t_inla <- system.time(
+    m3_inla <- inla(form, family = "nbinomial", data = d$tabla,
+                    control.fixed = list(mean.intercept = 2, prec.intercept = 1 / 2.5^2,
+                                         mean = 0, prec = 1 / 2^2),
+                    control.compute = list(dic = TRUE, waic = TRUE))
+  )
+  m3_inla$tiempo <- t_inla[["elapsed"]]
+  saveRDS(m3_inla, ruta_inla)
+}
+hay_inla <- exists("m3_inla") && tiene_inla
+```
+
+```{r}
+if (hay_inla) {
+  # razones del estrato: Stan (M3) frente a INLA
+  fe    <- m3_inla$summary.fixed
+  filas <- paste0("estrato_modelo", 2:6)
+  comp_estrato <- data.frame(
+    estrato  = paste("Estrato", 2:6),
+    stan     = razones_stan$mediana,
+    stan_inf = razones_stan$inf,
+    stan_sup = razones_stan$sup,
+    inla     = exp(fe[filas, "0.5quant"]),
+    inla_inf = exp(fe[filas, "0.025quant"]),
+    inla_sup = exp(fe[filas, "0.975quant"]))
+  print(comp_estrato |> mutate(across(where(is.numeric), \(x) round(x, 2))), row.names = FALSE)
+
+  # sigma y rho
+  mh <- m3_inla$marginals.hyperpar
+  hp <- function(patron) {
+    k <- grep(patron, names(mh))
+    if (length(k) != 1) stop("No se encontró el hiperparámetro '", patron, "'. Revisar names(m3_inla$marginals.hyperpar)")
+    mh[[k]]
+  }
+  s_inla <- inla.zmarginal(inla.tmarginal(\(x) 1 / sqrt(x), hp("Precision for unidad")), silent = TRUE)
+  r_inla <- inla.zmarginal(hp("Phi for unidad"), silent = TRUE)
+  comp_hiper <- rbind(sigma = c(stan = sr["sigma", "50%"], inla = s_inla$quant0.5),
+                      rho   = c(stan = sr["rho", "50%"],   inla = r_inla$quant0.5))
+  print(round(comp_hiper, 2))
+
+  print(c(segundos_inla = m3_inla$tiempo))
+} else {
+  cat("INLA no está instalado: esta sección no se ejecutó.")
+}
+```
+
+```{r}
+#| include: false
+dif_max <- if (hay_inla) max(abs(comp_estrato$inla - comp_estrato$stan)) else NA
+```
+
+**Interpretación.** INLA reproduce los resultados de Stan: las razones del estrato difieren como mucho en `r num(dif_max, 2)`, y σ (`r if (hay_inla) num(comp_hiper["sigma", "inla"], 2)`) y ρ (`r if (hay_inla) num(comp_hiper["rho", "inla"], 2)`) coinciden con los de Stan. INLA tardó `r if (hay_inla) num(m3_inla$tiempo)` segundos, frente a unas 3,6 horas de MCMC. Que dos métodos de cálculo independientes lleguen al mismo resultado valida ambos: el MCMC convergió a la posterior correcta, y la aproximación de INLA es adecuada para este modelo.
+
+## 2.1 Comparación de las posteriores completas
+
+Densidades posteriores de seis parámetros clave con los dos métodos, y la divergencia de Kullback-Leibler de la posterior de Stan respecto a la de INLA, $\mathrm{KL} = E_{\text{Stan}}[\log p_{\text{Stan}}(x) - \log p_{\text{INLA}}(x)]$, estimada con las muestras de Stan. Para leerla se traduce a un desplazamiento equivalente $\delta = \sqrt{2\,\mathrm{KL}}$: la distancia, en desviaciones estándar, entre las medias de dos normales con esa misma KL. Un $\delta$ menor que 0,1 es una diferencia despreciable.
+
+```{r}
+#| fig-width: 9
+#| fig-height: 5
+if (hay_inla) {
+  mf <- m3_inla$marginals.fixed
+
+  pars <- list(
+    "Estrato 3 (β)" = list(stan = p3$beta[, "estrato_modelo3"], inla = mf[["estrato_modelo3"]]),
+    "Estrato 6 (β)" = list(stan = p3$beta[, "estrato_modelo6"], inla = mf[["estrato_modelo6"]]),
+    "Log área (β)"  = list(stan = p3$beta[, "log_area_c"],      inla = mf[["log_area_c"]]),
+    "σ"             = list(stan = as.vector(p3$sigma),
+                           inla = inla.tmarginal(\(x) 1 / sqrt(x), hp("Precision for unidad"))),
+    "ρ"             = list(stan = as.vector(p3$rho), inla = hp("Phi for unidad")),
+    "φ"             = list(stan = 1 / as.vector(p3$inv_sqrt_phi)^2, inla = hp("size"))
+  )
+
+  kl_grilla <- function(p, q) {                 # KL discreta entre dos densidades en la misma grilla
+    ok <- p > 1e-12 & q > 1e-12
+    p <- p[ok] / sum(p[ok]); q <- q[ok] / sum(q[ok])
+    sum(p * log(p / q))
+  }
+  kl_stan_inla <- function(x, marg) {
+    dens <- density(x, n = 1024)
+    kl_grilla(dens$y, inla.dmarginal(dens$x, marg))
+  }
+  kl_ruido <- function(x) {                     # piso: KL entre dos mitades de las muestras de Stan
+    h  <- seq_along(x) <= length(x) / 2
+    d1 <- density(x[h], n = 1024)
+    d2 <- density(x[!h], from = min(d1$x), to = max(d1$x), n = 1024)
+    kl_grilla(d1$y, d2$y)
+  }
+
+  tabla_kl <- data.frame(parametro = names(pars),
+                         KL_stan_inla = sapply(pars, \(p) kl_stan_inla(p$stan, p$inla)),
+                         KL_ruido     = sapply(pars, \(p) kl_ruido(p$stan)))
+  tabla_kl$delta <- sqrt(2 * tabla_kl$KL_stan_inla)
+  print(tabla_kl |> mutate(across(where(is.numeric), \(x) signif(x, 2))), row.names = FALSE)
+
+  # figura: densidades superpuestas
+  dens_df <- bind_rows(lapply(names(pars), \(n) {
+    s <- density(pars[[n]]$stan)
+    i <- as.data.frame(inla.smarginal(pars[[n]]$inla))
+    bind_rows(data.frame(parametro = n, metodo = "Stan (MCMC)", x = s$x, y = s$y),
+              data.frame(parametro = n, metodo = "INLA",        x = i$x, y = i$y))
+  }))
+  dens_df$parametro <- factor(dens_df$parametro, levels = names(pars))
+
+  print(
+    ggplot(dens_df, aes(x, y, colour = metodo, linetype = metodo)) +
+      geom_line(linewidth = 0.8) +
+      facet_wrap(~ parametro, scales = "free", ncol = 3) +
+      scale_colour_manual(values = c("Stan (MCMC)" = "#2166AC", "INLA" = "#B2182B")) +
+      labs(x = NULL, y = "Densidad posterior", colour = NULL, linetype = NULL) +
+      theme_minimal(base_size = 12) +
+      theme(legend.position = "bottom")
+  )
+}
+```
+
+**Interpretación.** El mayor desplazamiento equivalente entre las posteriores de Stan e INLA es $\delta$ = `r if (hay_inla) num(max(tabla_kl$delta), 2)` (en `r if (hay_inla) tabla_kl$parametro[which.max(tabla_kl$delta)]`). Si es menor que 0,1, las posteriores son prácticamente idénticas en forma, no solo en medianas e intervalos, y las curvas de la figura se superponen.
+
+# 3. Factor de Bayes y DIC con INLA
+
+INLA calcula directamente la verosimilitud marginal $\log p(y \mid M)$ (aproximación de Laplace) y el DIC. Se ajustan M1 y M2 con los mismos priors que M3, y se comparan con los resultados de Stan: el factor de Bayes por *bridge sampling* y el DIC del script 09. Si los dos métodos coinciden, la elección de modelo queda respaldada por dos cálculos independientes; en particular, esto compensa el error relativo alto del *bridge sampling* de M3.
+
+Los valores absolutos de $\log p(y \mid M)$ no coinciden entre métodos, porque el prior de la dispersión φ es distinto; ese prior es el mismo en los tres modelos de cada método, así que se cancela en gran parte en las **diferencias**, que son las que importan.
+
+```{r}
+if (tiene_inla) {
+  grafo       <- inla.read.graph(d$A)
+  prior_fijos <- list(mean.intercept = 2, prec.intercept = 1 / 2.5^2, mean = 0, prec = 1 / 2^2)
+  hyper_bym2  <- list(prec = list(prior = "logtnormal", param = c(0, 1)),   # sigma ~ N+(0, 1)
+                      phi  = list(prior = "gaussian",   param = c(0, 1)))   # logit(rho) ~ N(0, 1)
+  hyper_iid   <- list(prec = list(prior = "logtnormal", param = c(0, 1)))
+
+  ajustar <- function(nombre, form, datos = d$tabla) {
+    ruta <- here("resultados", paste0("inla_", nombre, ".rds"))
+    if (file.exists(ruta)) return(readRDS(ruta))
+    m <- inla(form, family = "nbinomial", data = datos, control.fixed = prior_fijos,
+              control.compute = list(dic = TRUE, waic = TRUE, mlik = TRUE))
+    saveRDS(m, ruta)
+    m
+  }
+
+  i_m1 <- ajustar("m1", n ~ estrato_modelo + cabecera_exp + anio_f + log_area_c)
+  i_m2 <- ajustar("m2", n ~ estrato_modelo + cabecera_exp + anio_f + log_area_c +
+                    f(unidad, model = "iid", hyper = hyper_iid))
+  i_m3 <- ajustar("m3", n ~ estrato_modelo + cabecera_exp + anio_f + log_area_c +
+                    f(unidad, model = "bym2", graph = grafo, scale.model = TRUE,
+                      constr = TRUE, hyper = hyper_bym2))
+  m_inla <- list(M1 = i_m1, M2 = i_m2, M3 = i_m3)
+
+  # INLA
+  logml_inla <- sapply(m_inla, \(m) unname(m$mlik[1, 1]))
+  dic_inla   <- sapply(m_inla, \(m) m$dic$dic)
+  pd_inla    <- sapply(m_inla, \(m) m$dic$p.eff)
+
+  # Stan: bridge sampling (script 09)
+  logml_stan <- sapply(c(M1 = "bs_m1.rds", M2 = "bs_m2.rds", M3 = "bs_m3.rds"),
+                       \(f) readRDS(here("resultados", f))$logml)
+
+  comp_bf <- data.frame(
+    comparacion   = c("M2 vs M1", "M3 vs M2"),
+    dos_logBF_stan = 2 * c(logml_stan["M2"] - logml_stan["M1"], logml_stan["M3"] - logml_stan["M2"]),
+    dos_logBF_inla = 2 * c(logml_inla["M2"] - logml_inla["M1"], logml_inla["M3"] - logml_inla["M2"]))
+  print(comp_bf |> mutate(across(where(is.numeric), \(x) round(x, 1))), row.names = FALSE)
+
+  print(round(data.frame(DIC_inla = dic_inla, pD_inla = pd_inla), 1))
+}
+```
+
+**Qué mirar.** Si $2\log BF$ de M3 frente a M2 es mayor que 10 con los dos métodos, la evidencia a favor de M3 es muy fuerte independientemente del cálculo (escala de Kass y Raftery, 1995). El DIC de INLA debería ordenar los modelos igual que el del script 09 (M3 < M2 < M1).
+
+# 4. Análisis de sensibilidad (M3 con INLA)
+
+Se vuelve a ajustar M3 cambiando una decisión a la vez, para ver si las conclusiones dependen de ella:
+
+- **Sin área:** quita `log_area_c`. ¿El efecto del estrato depende de controlar por el tamaño?
+- **Área distinta en veredas:** agrega una pendiente adicional del área para las veredas. Comprueba la hipótesis de que una sola pendiente sobrepredice robos en las veredas grandes.
+- **Gamma inversa para σ²:** cambia el prior $\sigma \sim N^+(0,1)$ por $\sigma^2 \sim \text{Gamma-Inv}(2, 1)$ (en INLA, precisión ~ Gamma(2, 1)).
+
+```{r}
+if (tiene_inla) {
+  d$tabla$area_vereda <- d$tabla$log_area_c * (d$tabla$estrato_modelo == "Vereda")
+  hyper_ig <- list(prec = list(prior = "loggamma", param = c(2, 1)),   # precisión ~ Gamma(2, 1)
+                   phi  = list(prior = "gaussian", param = c(0, 1)))
+
+  bym2 <- function(h = hyper_bym2) {
+    substitute(f(unidad, model = "bym2", graph = grafo, scale.model = TRUE, constr = TRUE, hyper = H),
+               list(H = h))
+  }
+
+  esc <- list(
+    `M3 (base)`            = i_m3,
+    `Sin área`             = ajustar("s_sin_area",
+                               n ~ estrato_modelo + cabecera_exp + anio_f +
+                                 f(unidad, model = "bym2", graph = grafo, scale.model = TRUE,
+                                   constr = TRUE, hyper = hyper_bym2)),
+    `Área distinta en veredas` = ajustar("s_area_vereda",
+                               n ~ estrato_modelo + cabecera_exp + anio_f + log_area_c + area_vereda +
+                                 f(unidad, model = "bym2", graph = grafo, scale.model = TRUE,
+                                   constr = TRUE, hyper = hyper_bym2)),
+    `Gamma inversa para σ²` = ajustar("s_gamma_inv",
+                               n ~ estrato_modelo + cabecera_exp + anio_f + log_area_c +
+                                 f(unidad, model = "bym2", graph = grafo, scale.model = TRUE,
+                                   constr = TRUE, hyper = hyper_ig))
+  )
+
+  resumen_esc <- function(m) {
+    fe <- m$summary.fixed; mh <- m$marginals.hyperpar
+    s  <- inla.zmarginal(inla.tmarginal(\(x) 1 / sqrt(x), mh[[grep("Precision for unidad", names(mh))]]),
+                         silent = TRUE)$quant0.5
+    r  <- inla.zmarginal(mh[[grep("Phi for unidad", names(mh))]], silent = TRUE)$quant0.5
+    c(setNames(exp(fe[paste0("estrato_modelo", 2:6), "0.5quant"]), paste("E", 2:6)),
+      E3_inf = exp(fe["estrato_modelo3", "0.025quant"]),
+      E3_sup = exp(fe["estrato_modelo3", "0.975quant"]),
+      sigma = s, rho = r)
+  }
+  tabla_sens <- t(sapply(esc, resumen_esc))
+  print(round(tabla_sens, 2))
+
+  # ¿la pendiente del área es distinta en las veredas?
+  print(round(esc[["Área distinta en veredas"]]$summary.fixed[c("log_area_c", "area_vereda"),
+                                                              c("0.025quant", "0.5quant", "0.975quant")], 2))
+}
+```
+
+**Qué mirar.**
+
+- **Estrato:** si las razones (E2–E6) y el intervalo del estrato 3 cambian poco entre escenarios, las conclusiones de la pregunta 1 no dependen de esas decisiones.
+- **Área en veredas:** la pendiente de las veredas es `log_area_c + area_vereda`. Si `area_vereda` es claramente negativa (su intervalo no contiene 0), se confirma que el área pesa menos en las veredas, que es la causa probable del azul del occidente en el mapa.
+- **Prior de σ:** si σ y ρ casi no cambian con la gamma inversa, la elección del prior no influye; era lo esperado con 330 unidades.

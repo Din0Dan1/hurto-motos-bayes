@@ -6,7 +6,7 @@ editor: visual
 
 ```{r}
 #| include: false
-library(here); library(dplyr); library(rstan); library(ggplot2); library(sf); library(loo)
+library(here); library(dplyr); library(rstan); library(ggplot2); library(sf); library(loo); library(bayesplot)
 options(mc.cores = parallel::detectCores())
 rstan_options(auto_write = TRUE)
 ```
@@ -46,10 +46,19 @@ Criterio: R̂ \< 1,01 y ESS (bulk y tail) \> 400 (Vehtari et al., 2021).
 ```{r}
 mon <- monitor(as.array(m3, pars = c("alpha", "beta", "phi", "sigma", "rho")),
                warmup = 0, print = FALSE)
-c(rhat_max = max(mon$Rhat),
-  bulk_min = min(mon$Bulk_ESS),
-  tail_min = min(mon$Tail_ESS))
+c(rhat_max = max(mon$Rhat), bulk_min = min(mon$Bulk_ESS), tail_min = min(mon$Tail_ESS))
 ```
+```{r}
+color_scheme_set("viridis")      # colores bien distintos por cadena
+
+pars_diag <- c("alpha", "beta[2]", "beta[5]", "phi", "sigma", "rho")
+arr <- as.array(m3, pars = pars_diag)
+
+mcmc_trace(arr)                  # trace plots
+mcmc_rank_overlay(arr)           # gráficos de rangos (Vehtari et al., 2021)
+mcmc_acf(arr, lags = 20)         # autocorrelación, por cadena
+```
+
 
 # 3. Resultados
 
@@ -94,7 +103,12 @@ ruta_loo_m3 <- here("resultados", "loo_m3.rds")
 if (file.exists(ruta_loo_m3)) {
   loo_m3 <- readRDS(ruta_loo_m3)
 } else {
-  loo_m3 <- loo(m3, moment_match = TRUE)   # corrige las 2 observaciones con k alto
+  # el motor solo hace falta si m3 se cargó desde el .rds (para moment matching)
+  sm     <- stan_model(here("stan", "m3_bym2.stan"))
+  m3_tmp <- sampling(sm, data = datos, chains = 1, iter = 2, refresh = 0)
+  m3@.MISC$stan_fit_instance <- m3_tmp@.MISC$stan_fit_instance
+
+  loo_m3 <- loo(m3, moment_match = TRUE)
   saveRDS(loo_m3, ruta_loo_m3)
 }
 print(loo_m3)
