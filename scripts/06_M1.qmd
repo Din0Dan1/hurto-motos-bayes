@@ -6,7 +6,7 @@ editor: visual
 
 ```{r}
 #| include: false
-library(dplyr); library(here); library(rstan); library(ggplot2); library(sf); library(spdep); library(loo)
+library(dplyr); library(here); library(rstan); library(ggplot2); library(sf); library(spdep); library(loo); library(bayesplot)
 options(mc.cores = parallel::detectCores())
 rstan_options(auto_write = TRUE)
 ```
@@ -30,7 +30,7 @@ if (file.exists(ruta_m1)) {
   m1 <- readRDS(ruta_m1)
 } else {
   m1 <- stan(here("stan", "m1_negbin.stan"), data = datos,
-             chains = 4, iter = 2000, seed = 2026)
+           chains = 4, iter = 4000, warmup = 1000, seed = 2026)
   saveRDS(m1, ruta_m1)
 }
 stopifnot(m1@par_dims$beta == ncol(X))   # si falla, m1.rds es una versión vieja (sin área): bórrenlo
@@ -47,6 +47,17 @@ c(rhat_max = max(mon$Rhat),
   bulk_min = min(mon$Bulk_ESS),
   tail_min = min(mon$Tail_ESS))
 ```
+```{r}
+color_scheme_set("viridis")      # colores bien distintos por cadena
+
+pars_diag <- c("alpha", "beta[2]", "beta[5]", "phi")
+arr <- as.array(m1, pars = pars_diag)
+
+mcmc_trace(arr)                  # trace plots
+mcmc_rank_overlay(arr)           # gráficos de rangos (Vehtari et al., 2021)
+mcmc_acf(arr, lags = 20)         # autocorrelación, por cadena
+```
+
 
 ## Resultados
 

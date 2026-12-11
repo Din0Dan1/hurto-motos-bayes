@@ -1,0 +1,371 @@
+---
+title: "Resultados: el estrato y los robos de motos"
+format:
+  html:
+    code-fold: true
+    toc: true
+editor: visual
+---
+
+Este documento responde las dos preguntas de investigación con las muestras posteriores de los tres modelos (scripts 06–08):
+
+1. **¿Cómo cambia el número de robos de motos por unidad territorial según el estrato?**
+2. **¿Queda una estructura espacial que el estrato y las demás covariables no explican?**
+
+Los tres modelos son GLM Binomial Negativos con las mismas predictoras (estrato, zona, año y log del área); solo cambia cómo tratan la variación entre unidades:
+
+| Modelo | Efecto de unidad |
+|---|---|
+| M1 | Ninguno |
+| M2 | Un efecto propio por unidad, independiente de sus vecinas |
+| M3 (BYM2) | Un efecto con una parte compartida con las vecinas (espacial) y otra propia |
+
+Primero se elige el modelo (sección 1); después se responde cada pregunta (secciones 2 y 3) y al final se resumen conclusiones y limitaciones (sección 4). El código está plegado: se despliega con «Code».
+
+```{r}
+#| include: false
+library(here); library(dplyr); library(ggplot2); library(sf); library(spdep)
+library(rstan); library(loo); library(bridgesampling)
+options(mc.cores = parallel::detectCores())
+rstan_options(auto_write = TRUE)
+
+num <- function(x, d = 1) formatC(x, format = "f", digits = d, big.mark = " ", decimal.mark = ",")
+```
+
+# 0. Preparación
+
+Cada modelo se carga, se extrae lo necesario y se libera de la memoria (los tres juntos pesan más de 1 GB). Para el DIC se guarda, por muestra, la devianza $D(\theta) = -2\sum_i \log p(y_i \mid \theta)$, y la devianza en la media posterior.
+
+```{r}
+d     <- readRDS(here("resultados", "datos_modelos.rds"))
+datos <- d$stan
+X     <- datos$X
+y     <- datos$y
+urb   <- which(!(d$tabla$estrato_modelo %in% c("Vereda", "No residencial")))   # observaciones urbanas
+
+procesar <- function(archivo, pars, efecto_unidad = NULL) {
+  fit  <- readRDS(here("resultados", archivo))
+  post <- rstan::extract(fit, pars = pars)
+  colnames(post$beta) <- colnames(X)
+  dev  <- -2 * rowSums(as.matrix(fit, pars = "log_lik"))       # devianza por muestra
+  rm(fit); invisible(gc())
+
+  eta_bar <- mean(post$alpha) + as.vector(X %*% colMeans(post$beta))
+  if (!is.null(efecto_unidad)) eta_bar <- eta_bar + efecto_unidad(post)[datos$unidad]
+  phi_bar <- mean(1 / post$inv_sqrt_phi^2)
+  dev_hat <- -2 * sum(dnbinom(y, size = phi_bar, mu = exp(eta_bar), log = TRUE))
+  list(post = post, dev = dev, dev_hat = dev_hat)
+}
+
+res <- list(
+  M1 = procesar("m1.rds", c("alpha", "beta", "inv_sqrt_phi")),
+  M2 = procesar("m2.rds", c("alpha", "beta", "inv_sqrt_phi", "sigma", "u"),
+                efecto_unidad = \(p) colMeans(p$u)),
+  M3 = procesar("m3.rds", c("alpha", "beta", "inv_sqrt_phi", "sigma", "rho", "re"),
+                efecto_unidad = \(p) colMeans(p$re * as.vector(p$sigma)))
+)
+post <- lapply(res, `[[`, "post")
+p3   <- post$M3
+
+# efectos del estrato: una fila por muestra, una columna por estrato (estrato 1 = referencia = 0)
+matriz_estrato <- function(p) {
+  B <- cbind(0, p$beta[, paste0("estrato_modelo", 2:6)])
+  colnames(B) <- paste("Estrato", 1:6)
+  B
+}
+B <- lapply(post, matriz_estrato)
+```
+
+# 1. ¿Qué modelo usar?
+
+Se usan tres criterios. Miden cosas distintas, así que lo importante es si coinciden.
+
+## 1.1 Validación cruzada (PSIS-LOO)
+
+Mide qué tan bien predice cada modelo un dato que no vio (Vehtari, Gelman y Gabry, 2017): el modelo se ajusta sin un año de una unidad y se evalúa qué probabilidad le da a ese dato. Mayor `elpd` = mejor. Una diferencia mayor que 4 y que unas 2 veces su error estándar es clara (Sivula et al., 2022).
+
+```{r}
+loos <- list(M1 = readRDS(here("resultados", "loo_m1.rds")),
+             M2 = readRDS(here("resultados", "loo_m2.rds")),
+             M3 = readRDS(here("resultados", "loo_m3.rds")))
+lc <- loo_compare(loos)
+lc_df <- as.data.frame(lc)
+if (!"model" %in% names(lc_df)) lc_df$model <- rownames(lc_df)   # funciona con versiones viejas y nuevas de loo
+ld <- function(m, col = "elpd_diff") lc_df[[col]][lc_df$model == m]
+lc
+
+# robustez: sin las observaciones con k > 0,7 (aproximación PSIS poco fiable)
+pk    <- sapply(loos[c("M2", "M3")], pareto_k_values)
+malas <- which(apply(pk, 1, max) > 0.7)
+dif_i <- loos$M3$pointwise[, "elpd_loo"] - loos$M2$pointwise[, "elpd_loo"]
+rob   <- c(n_malas = length(malas), con_todas = sum(dif_i), sin_las_malas = sum(dif_i[-malas]))
+
+# solo observaciones urbanas
+comparar_urb <- function(a, b) {
+  dif <- loos[[a]]$pointwise[urb, "elpd_loo"] - loos[[b]]$pointwise[urb, "elpd_loo"]
+  c(elpd_diff = sum(dif), se_diff = sqrt(length(dif)) * sd(dif))
+}
+tab_urb <- rbind(`M3 vs M2` = comparar_urb("M3", "M2"),
+                 `M2 vs M1` = comparar_urb("M2", "M1"))
+round(rob, 1); round(tab_urb, 1)
+```
+
+**Interpretación.** M3 predice mejor que M2 por `r num(-ld("M2"))` unidades de elpd (EE = `r num(ld("M2", "se_diff"))`), y M2 mucho mejor que M1 (`r num(-ld("M1") + ld("M2"))`). La ventaja de M3 se mantiene sin las `r rob["n_malas"]` observaciones con $\hat k > 0{,}7$ (`r num(rob["sin_las_malas"])`) y también solo en la zona urbana (`r num(tab_urb["M3 vs M2", "elpd_diff"])`, EE = `r num(tab_urb["M3 vs M2", "se_diff"])`). En la zona urbana la ventaja es menor: cerca de la mitad de la ventaja total de M3 viene de predecir mejor las veredas y las zonas no residenciales.
+
+## 1.2 DIC
+
+$\text{DIC} = \bar D + p_D$: ajuste medio ($\bar D$) más una penalización por complejidad ($p_D$, número efectivo de parámetros). Menor es mejor; una diferencia mayor que 10 descarta al modelo con DIC más alto (Spiegelhalter et al., 2002). Se reportan $p_D = \bar D - D(\bar\theta)$ y la alternativa $p_V = \text{Var}(D)/2$ (Gelman et al., 2013). Es un DIC condicional a los efectos de unidad.
+
+```{r}
+tabla_dic <- t(sapply(res, \(r) {
+  Dbar <- mean(r$dev)
+  pD   <- Dbar - r$dev_hat
+  pV   <- var(r$dev) / 2
+  c(Dbar = Dbar, pD = pD, DIC = Dbar + pD, pV = pV, DIC_pV = Dbar + pV)
+}))
+round(tabla_dic, 1)
+```
+
+**Interpretación.** M3 tiene el DIC más bajo: `r num(tabla_dic["M2", "DIC"] - tabla_dic["M3", "DIC"])` puntos menos que M2 (`r num(tabla_dic["M2", "DIC_pV"] - tabla_dic["M3", "DIC_pV"])` con $p_V$). Gana porque se ajusta un poco mejor **y** con menos parámetros efectivos (`r num(tabla_dic["M3", "pD"], 0)` frente a `r num(tabla_dic["M2", "pD"], 0)`): al compartir información entre vecinos, cada unidad necesita menos libertad propia. El $p_D$ de M1 (`r num(tabla_dic["M1", "pD"], 0)`) coincide con sus 21 parámetros, lo que respalda el cálculo.
+
+## 1.3 Factor de Bayes
+
+$BF_{ab} = p(y \mid M_a)/p(y \mid M_b)$: cuántas veces más probables hacen los datos al modelo $a$ que al $b$. La verosimilitud marginal se estima por *bridge sampling* (Gronau et al., 2020) con las muestras ya obtenidas. Exige la log-densidad completa, con todas sus constantes: por eso se evalúa con los programas `_bf.stan` (escritos con `target +=`, con el $\log 2$ de las medias normales y la constante del ICAR).
+
+Constante de normalización del ICAR en las coordenadas de `s_raw`: $-\frac{J-1}{2}\log(2\pi) + \frac12\log \operatorname{pdet}(Q) + \frac12\log J$.
+
+```{r}
+J   <- datos$J
+Q   <- diag(rowSums(d$A)) - d$A
+ev  <- eigen(Q, symmetric = TRUE, only.values = TRUE)$values
+ev  <- ev[ev > 1e-8]                                   # deben ser J - 1 = 329
+icar_const <- -(J - 1) / 2 * log(2 * pi) + 0.5 * sum(log(ev)) + 0.5 * log(J)
+
+marginal <- function(archivo_fit, archivo_bf, datos_bf, ruta) {
+  if (file.exists(ruta)) return(readRDS(ruta))
+  fit   <- readRDS(here("resultados", archivo_fit))
+  sm    <- stan_model(here("stan", archivo_bf))
+  motor <- sampling(sm, data = datos_bf, chains = 1, iter = 2, refresh = 0)   # solo para evaluar la densidad
+  bs    <- bridge_sampler(fit, stanfit_model = motor, silent = TRUE)
+  saveRDS(bs, ruta)
+  bs
+}
+
+bs <- list(
+  M1 = marginal("m1.rds", "m1_negbin_bf.stan", datos, here("resultados", "bs_m1.rds")),
+  M2 = marginal("m2.rds", "m2_unidad_bf.stan", datos, here("resultados", "bs_m2.rds")),
+  M3 = marginal("m3.rds", "m3_bym2_bf.stan",
+                c(datos, list(icar_const = icar_const)), here("resultados", "bs_m3.rds"))
+)
+error_bs <- sapply(bs, \(b) error_measures(b)$percentage)
+lbf <- c(M2_vs_M1 = bs$M2$logml - bs$M1$logml,
+         M3_vs_M2 = bs$M3$logml - bs$M2$logml)
+
+c(valores_propios_positivos = length(ev))
+error_bs
+data.frame(log_BF = round(lbf, 1), dos_log_BF = round(2 * lbf, 1))
+```
+
+**Interpretación.** En la escala de Kass y Raftery (1995), un $2\log BF$ mayor que 10 es evidencia muy fuerte. Aquí M3 frente a M2 da $2\log BF$ = `r num(2 * lbf["M3_vs_M2"])` y M2 frente a M1, `r num(2 * lbf["M2_vs_M1"])`. El error relativo de la estimación de M3 es alto (`r error_bs["M3"]`) porque tiene unos 680 parámetros, pero en escala log equivale a una o dos unidades, frente a un log BF de `r num(lbf["M3_vs_M2"])`: no cambia la conclusión. El factor de Bayes depende de los priors de lo que difiere entre modelos (σ y ρ); LOO no tiene esa sensibilidad.
+
+## 1.4 Elección
+
+Los tres criterios eligen **M3**. Las conclusiones de las secciones 2 y 3 salen de M3; M1 y M2 se muestran para ver cómo cambian los resultados al modelar la variación entre unidades.
+
+# 2. Pregunta 1: ¿cómo cambian los robos según el estrato?
+
+## 2.1 Cuántas veces más robos que el estrato 1
+
+$e^{\beta}$: cuántas veces más (o menos) robos espera una unidad de ese estrato frente a una de estrato 1, con zona, área y año iguales. `p_mayor_1` es la probabilidad posterior de que la razón sea mayor que 1.
+
+```{r}
+razones <- bind_rows(lapply(names(B), \(m) {
+  R <- exp(B[[m]][, -1])
+  tibble(modelo    = m,
+         estrato   = colnames(R),
+         mediana   = apply(R, 2, median),
+         inf       = apply(R, 2, quantile, 0.025),
+         sup       = apply(R, 2, quantile, 0.975),
+         p_mayor_1 = colMeans(R > 1))
+}))
+raz <- function(m, e) razones$mediana[razones$modelo == m & razones$estrato == paste("Estrato", e)]
+razones |> mutate(across(where(is.numeric), \(x) round(x, 2)))
+
+ggplot(razones, aes(x = estrato, y = mediana, colour = modelo)) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  geom_pointrange(aes(ymin = inf, ymax = sup), position = position_dodge(width = 0.5)) +
+  scale_y_log10() +
+  coord_flip() +
+  labs(x = NULL, y = "Razón de robos frente al estrato 1 (escala log)", colour = "Modelo") +
+  theme_minimal(base_size = 13)
+```
+
+**Interpretación.** En M3, una unidad de estrato 3 espera `r num(raz("M3", 3))` veces los robos de una de estrato 1, y una de estrato 6, `r num(raz("M3", 6), 2)` veces. Los efectos casi no cambian de M1 a M2, pero se reducen en M3 (estrato 3: `r num(raz("M2", 3))` en M2 frente a `r num(raz("M3", 3))` en M3). Como los estratos forman zonas contiguas, el componente espacial absorbe parte de ese patrón (confusión espacial; Reich, Hodges y Zadnik, 2006; Hodges y Reich, 2010). M2 responde «cuántos más robos tiene un estrato»; M3, algo más cercano a «comparado con unidades de su misma zona».
+
+## 2.2 La forma: una U invertida
+
+Tres cálculos sobre las muestras posteriores:
+
+- **U invertida:** probabilidad de que los estratos medios (3 y 4) superen a los dos extremos (1 y 6).
+- **Máximo:** en cada muestra se identifica el estrato con más robos; la proporción de muestras en que cada uno es el máximo es su probabilidad de serlo.
+- **Comparaciones por pares (M3):** entrada [fila, columna] = probabilidad de que el estrato de la fila tenga más robos que el de la columna.
+
+```{r}
+u_invertida <- sapply(B, \(b) mean(pmin(b[, "Estrato 3"], b[, "Estrato 4"]) >
+                                   pmax(b[, "Estrato 1"], b[, "Estrato 6"])))
+prob_max <- sapply(B, \(b) as.numeric(table(factor(max.col(b), levels = 1:6))) / nrow(b))
+rownames(prob_max) <- colnames(B$M3)
+
+b3 <- B$M3
+P  <- outer(1:6, 1:6, Vectorize(\(j, k) mean(b3[, j] > b3[, k])))
+dimnames(P) <- list(colnames(b3), colnames(b3))
+
+round(u_invertida, 3); round(prob_max, 3); round(P, 2)
+```
+
+**Interpretación.** La U invertida es prácticamente segura en los tres modelos (en M3, P = `r num(u_invertida["M3"], 3)`). En M1 y M2 el máximo está en el estrato 3; en M3 no se puede distinguir entre el 3 (P = `r num(prob_max["Estrato 3", "M3"], 2)`) y el 4 (P = `r num(prob_max["Estrato 4", "M3"], 2)`), aunque es casi seguro que está en uno de los dos. Las comparaciones por pares ordenan los estratos así: {3, 4} > {2, 5} > 1 > 6, donde las llaves agrupan estratos que no se distinguen entre sí (P(3 > 4) = `r num(P["Estrato 3", "Estrato 4"], 2)`; P(2 > 5) = `r num(P["Estrato 2", "Estrato 5"], 2)`). El estrato 6 queda por debajo incluso del 1.
+
+## 2.3 En robos por año (M3)
+
+Unidad típica: comuna, área promedio, año 2022 y efecto de unidad igual a 0 (la unidad mediana).
+
+```{r}
+eta0 <- as.vector(p3$alpha) + p3$beta[, "anio_f2022"]
+mu   <- exp(eta0 + b3)                                   # muestras x 6 estratos
+esperados <- tibble(estrato = colnames(mu),
+                    mediana = apply(mu, 2, median),
+                    inf     = apply(mu, 2, quantile, 0.025),
+                    sup     = apply(mu, 2, quantile, 0.975))
+esp <- function(e) esperados$mediana[esperados$estrato == paste("Estrato", e)]
+esperados |> mutate(across(where(is.numeric), \(x) round(x, 1)))
+
+ggplot(esperados, aes(x = estrato, y = mediana)) +
+  geom_pointrange(aes(ymin = inf, ymax = sup)) +
+  labs(x = NULL, y = "Robos esperados por año (unidad típica, 2022)") +
+  theme_minimal(base_size = 13)
+```
+
+**Interpretación.** Una unidad típica espera unos `r num(esp(1), 0)` robos al año en estrato 1, `r num(esp(3), 0)` en estrato 3 y `r num(esp(6), 0)` en estrato 6.
+
+**Respuesta a la pregunta 1.** Los robos de motos siguen una U invertida según el estrato: son máximos en los estratos 3–4, intermedios en el 2 y el 5, menores en el 1 y mínimos en el 6. El patrón es casi seguro, pero su magnitud se reduce a la mitad cuando el modelo tiene en cuenta la ubicación de las unidades.
+
+# 3. Pregunta 2: ¿queda una estructura espacial?
+
+## 3.1 ¿Queda estructura? I de Moran de los efectos de unidad de M2
+
+M2 trata cada unidad como independiente de sus vecinas. Si sus efectos $u_i$ se parecen entre vecinas (Moran > 0), queda estructura espacial que las covariables no explican. Se calcula con todas las unidades y solo con las urbanas, para descartar que se deba al bloque de veredas.
+
+```{r}
+m2fit <- readRDS(here("resultados", "m2.rds"))
+u_med <- apply(rstan::extract(m2fit, pars = "u")$u, 2, median)
+rm(m2fit); invisible(gc())
+
+u_urb      <- sort(unique(d$tabla$unidad[urb]))
+moran_todo <- moran.test(u_med, mat2listw(d$A, style = "W"))
+moran_urb  <- moran.test(u_med[u_urb], mat2listw(d$A[u_urb, u_urb], style = "W", zero.policy = TRUE),
+                         zero.policy = TRUE)
+c(todas = moran_todo$estimate[[1]], urbanas = moran_urb$estimate[[1]])
+```
+
+**Interpretación.** Los efectos de unidad de M2 tienen autocorrelación espacial positiva: I = `r num(moran_todo$estimate[[1]], 2)` con todas las unidades e I = `r num(moran_urb$estimate[[1]], 2)` solo con las urbanas (ambos p < 0,001). Las unidades vecinas tienen más (o menos) robos de lo esperado a la vez, y no es un efecto de las veredas.
+
+## 3.2 ¿Cuánta? σ y ρ de M3
+
+σ es la desviación estándar total del efecto de unidad (escala log); ρ, la proporción de su varianza que es espacial. Los intervalos son de credibilidad: 95 % de probabilidad posterior.
+
+```{r}
+sr <- rbind(sigma = quantile(p3$sigma, c(0.025, 0.5, 0.975)),
+            rho   = quantile(p3$rho,   c(0.025, 0.5, 0.975)))
+round(sr, 2)
+```
+
+**Interpretación.** Una unidad típica tiene unas $e^{\sigma} \approx$ `r num(exp(sr["sigma", "50%"]))` veces más o menos robos de lo que predicen sus covariables, y entre el `r num(100 * sr["rho", "2.5%"], 0)` % y el `r num(100 * sr["rho", "97.5%"], 0)` % de esa variación es compartida con las vecinas (ρ = `r num(sr["rho", "50%"], 2)`). El intervalo de ρ queda lejos de 0: la estructura espacial es fuerte.
+
+## 3.3 ¿Dónde? Mapa de probabilidades
+
+Probabilidad de que cada unidad tenga más robos de lo que predicen sus covariables (estrato, zona, área y año), P(σ·re > 0). Rojo: casi seguro más; azul: casi seguro menos; blanco: incierto.
+
+```{r}
+ef    <- p3$re * as.vector(p3$sigma)
+p_exc <- colMeans(ef > 0)
+
+mapa_exc <- d$capa_m |> select(codigo) |> mutate(p = p_exc)
+ggplot(mapa_exc) +
+  geom_sf(aes(fill = p), colour = "grey60", linewidth = 0.1) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B",
+                       midpoint = 0.5, limits = c(0, 1),
+                       name = "P(más robos\nde lo esperado)") +
+  theme_void()
+```
+
+**Interpretación.** Las unidades con más robos de lo esperado forman manchas contiguas, no puntos aislados. El azul de las veredas occidentales probablemente refleja que el efecto lineal del área sobrepredice robos en polígonos muy grandes, y el efecto de unidad compensa (ver Limitaciones).
+
+## 3.4 ¿Cuánto pesa frente a las covariables? Descomposición de la variación (M3)
+
+Para cada grupo de variables se calcula, en cada muestra posterior, la desviación estándar entre observaciones de la parte del predictor lineal que aporta (Gelman, 2005), y su porcentaje de la varianza total. La variación año a año que el modelo no explica se aproxima con $\log(1 + 1/\mu + 1/\phi)$ (Nakagawa, Johnson y Schielzeth, 2017). Los porcentajes no son una partición exacta: el estrato y el componente espacial están correlacionados, y esa covarianza no se asigna a ninguno. Se usa 1 de cada 10 muestras.
+
+```{r}
+m3fit <- readRDS(here("resultados", "m3.rds"))
+st    <- rstan::extract(m3fit, pars = c("s", "theta"))
+rm(m3fit); invisible(gc())
+
+idx   <- seq(1, length(p3$sigma), by = 10)
+sf    <- datos$scaling_factor
+un    <- datos$unidad
+sig_s <- as.vector(p3$sigma)[idx]
+rho_s <- as.vector(p3$rho)[idx]
+phi_s <- 1 / as.vector(p3$inv_sqrt_phi)[idx]^2
+
+desv <- function(M) sqrt(pmax(rowMeans(M^2) - rowMeans(M)^2, 0))   # DE por muestra (filas)
+
+descomponer <- function(obs, grupos) {
+  Xo <- X[obs, , drop = FALSE]; uo <- un[obs]
+  de_cov  <- sapply(grupos, \(g) desv(p3$beta[idx, g, drop = FALSE] %*% t(Xo[, g, drop = FALSE])))
+  de_esp  <- desv(st$s[idx, uo]     * (sig_s * sqrt(rho_s / sf)))
+  de_prop <- desv(st$theta[idx, uo] * (sig_s * sqrt(1 - rho_s)))
+  eta     <- as.vector(p3$alpha)[idx] + p3$beta[idx, ] %*% t(Xo) + p3$re[idx, uo] * sig_s
+  var_res <- rowMeans(log1p(1 / exp(eta) + 1 / phi_s))
+  V    <- cbind(de_cov^2, Espacial = de_esp^2, Propio = de_prop^2, `Año a año (no explicada)` = var_res)
+  part <- V / rowSums(V)
+  data.frame(componente = colnames(V),
+             de      = apply(sqrt(V), 2, median),
+             pct     = 100 * apply(part, 2, median),
+             pct_inf = 100 * apply(part, 2, quantile, 0.025),
+             pct_sup = 100 * apply(part, 2, quantile, 0.975),
+             row.names = NULL)
+}
+
+g_base <- list(Zona = which(colnames(X) == "cabecera_exp"),
+               Año  = grep("^anio_f", colnames(X)),
+               Área = which(colnames(X) == "log_area_c"))
+g_todo <- c(list(`Estrato (2-6)`  = grep("^estrato_modelo[2-6]$", colnames(X)),
+                 `No residencial` = which(colnames(X) == "estrato_modeloNo residencial"),
+                 Vereda           = which(colnames(X) == "estrato_modeloVereda")), g_base)
+g_urb  <- c(list(`Estrato (2-6)`  = grep("^estrato_modelo[2-6]$", colnames(X))), g_base)
+
+desc_todo <- descomponer(seq_len(nrow(X)), g_todo)
+desc_urb  <- descomponer(urb, g_urb)
+pc <- function(tab, comp) tab$pct[tab$componente == comp]
+
+desc_todo |> mutate(across(where(is.numeric), \(x) round(x, 1)))
+desc_urb  |> mutate(across(where(is.numeric), \(x) round(x, 1)))
+```
+
+**Interpretación.** En el municipio completo, las mayores fuentes de variación son el contraste entre veredas y ciudad (`r num(pc(desc_todo, "Vereda"), 0)` %), la ubicación (`r num(pc(desc_todo, "Espacial"), 0)` %) y el área (`r num(pc(desc_todo, "Área"), 0)` %); el estrato socioeconómico aporta `r num(pc(desc_todo, "Estrato (2-6)"), 0)` %. Dentro de la zona urbana, donde se hace la inferencia sobre el estrato, la ubicación concentra el `r num(pc(desc_urb, "Espacial"), 0)` % de la variación, frente al `r num(pc(desc_urb, "Estrato (2-6)"), 0)` % del estrato y el `r num(pc(desc_urb, "Área"), 0)` % del área; el año casi no aporta (`r num(pc(desc_urb, "Año"))` %) y un `r num(pc(desc_urb, "Año a año (no explicada)"), 0)` % es variación de un año a otro que no explica el modelo. Como parte de la variación espacial puede estar asociada al estrato, el porcentaje del estrato es un límite inferior razonable.
+
+**Respuesta a la pregunta 2.** Sí. Después de tener en cuenta el estrato, la zona, el área y el año, queda una estructura espacial fuerte: las unidades vecinas tienen niveles de robo parecidos, ρ = `r num(sr["rho", "50%"], 2)` de la variación entre unidades es espacial, y modelarla mejora la predicción según los tres criterios. Dentro de la ciudad, la ubicación pesa unas `r num(pc(desc_urb, "Espacial") / pc(desc_urb, "Estrato (2-6)"), 0)` veces más que el estrato.
+
+# 4. Conclusiones y limitaciones
+
+**Conclusiones.**
+
+- El estrato tiene un efecto real sobre los robos de motos, con forma de U invertida (máximo en los estratos 3–4, mínimo en el 6).
+- Ese efecto es moderado frente a la ubicación: los robos se concentran en zonas de la ciudad que el estrato no explica.
+- Modelar esa estructura espacial (M3) cambia la magnitud del efecto del estrato, aunque no su forma.
+
+**Limitaciones.**
+
+- **Conteos, no tasas.** Sin una medida de exposición (motos presentes por unidad), el modelo compara número de robos, no riesgo por moto.
+- **Confusión espacial.** El efecto del estrato en M3 y en M2 responden preguntas distintas; ninguno es «el verdadero».
+- **Área y veredas.** Una sola pendiente del área para barrios y veredas sobrepredice robos en las veredas más grandes; no afecta la comparación entre estratos urbanos.
+- **Factor de Bayes.** Su estimación para M3 tiene un error relativo alto y depende de los priors de σ y ρ.
