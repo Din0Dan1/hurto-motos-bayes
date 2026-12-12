@@ -12,6 +12,7 @@ Dos análisis complementarios sobre M3: la probabilidad de que un barrio tenga m
 ```{r}
 #| include: false
 library(here); library(dplyr); library(sf); library(rstan); library(ggplot2)
+source(here::here("R", "paleta.R"))
 tiene_inla <- requireNamespace("INLA", quietly = TRUE)
 if (tiene_inla) library(INLA)
 
@@ -194,7 +195,8 @@ if (hay_inla) {
   tabla_kl$delta <- sqrt(2 * tabla_kl$KL_stan_inla)
   print(tabla_kl |> mutate(across(where(is.numeric), \(x) signif(x, 2))), row.names = FALSE)
 
-  # figura: densidades superpuestas
+  # figura: densidades superpuestas (la versión para el artículo y la exposición,
+  # densidades_stan_inla.png, se guarda en 11_figuras.R)
   dens_df <- bind_rows(lapply(names(pars), \(n) {
     s <- density(pars[[n]]$stan)
     i <- as.data.frame(inla.smarginal(pars[[n]]$inla))
@@ -207,7 +209,7 @@ if (hay_inla) {
     ggplot(dens_df, aes(x, y, colour = metodo, linetype = metodo)) +
       geom_line(linewidth = 0.8) +
       facet_wrap(~ parametro, scales = "free", ncol = 3) +
-      scale_colour_manual(values = c("Stan (MCMC)" = "#2166AC", "INLA" = "#B2182B")) +
+      scale_colour_manual(values = c("Stan (MCMC)" = azul, "INLA" = naranja)) +
       labs(x = NULL, y = "Densidad posterior", colour = NULL, linetype = NULL) +
       theme_minimal(base_size = 12) +
       theme(legend.position = "bottom")

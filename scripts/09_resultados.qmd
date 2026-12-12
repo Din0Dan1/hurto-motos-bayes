@@ -26,6 +26,7 @@ Primero se elige el modelo (sección 1); después se responde cada pregunta (sec
 #| include: false
 library(here); library(dplyr); library(ggplot2); library(sf); library(spdep)
 library(rstan); library(loo); library(bridgesampling)
+source(here::here("R", "paleta.R"))
 options(mc.cores = parallel::detectCores())
 rstan_options(auto_write = TRUE)
 
@@ -191,11 +192,13 @@ razones <- bind_rows(lapply(names(B), \(m) {
 raz <- function(m, e) razones$mediana[razones$modelo == m & razones$estrato == paste("Estrato", e)]
 razones |> mutate(across(where(is.numeric), \(x) round(x, 2)))
 
+# la versión para el artículo y la exposición (razones_estrato.png) se guarda en 11_figuras.R
 ggplot(razones, aes(x = estrato, y = mediana, colour = modelo)) +
-  geom_hline(yintercept = 1, linetype = "dashed") +
+  geom_hline(yintercept = 1, linetype = "dashed", colour = "grey30") +
   geom_pointrange(aes(ymin = inf, ymax = sup), position = position_dodge(width = 0.5)) +
   scale_y_log10() +
   coord_flip() +
+  scale_colour_manual(values = c(M1 = gris, M2 = azul, M3 = naranja)) +
   labs(x = NULL, y = "Razón de robos frente al estrato 1 (escala log)", colour = "Modelo") +
   theme_minimal(base_size = 13)
 ```
@@ -240,7 +243,7 @@ esp <- function(e) esperados$mediana[esperados$estrato == paste("Estrato", e)]
 esperados |> mutate(across(where(is.numeric), \(x) round(x, 1)))
 
 ggplot(esperados, aes(x = estrato, y = mediana)) +
-  geom_pointrange(aes(ymin = inf, ymax = sup)) +
+  geom_pointrange(aes(ymin = inf, ymax = sup), colour = naranja) +   # naranja: color del M3
   labs(x = NULL, y = "Robos esperados por año (unidad típica, 2022)") +
   theme_minimal(base_size = 13)
 ```
@@ -290,12 +293,14 @@ ef    <- p3$re * as.vector(p3$sigma)
 p_exc <- colMeans(ef > 0)
 
 mapa_exc <- d$capa_m |> select(codigo) |> mutate(p = p_exc)
+
+# la versión para el artículo y la exposición (mapa_prob_exceso.png) se guarda en 11_figuras.R
 ggplot(mapa_exc) +
   geom_sf(aes(fill = p), colour = "grey60", linewidth = 0.1) +
   scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B",
                        midpoint = 0.5, limits = c(0, 1),
                        name = "P(más robos\nde lo esperado)") +
-  theme_void()
+  theme_void(base_size = 14)
 ```
 
 **Interpretación.** Las unidades con más robos de lo esperado forman manchas contiguas, no puntos aislados. El azul de las veredas occidentales probablemente refleja que el efecto lineal del área sobrepredice robos en polígonos muy grandes, y el efecto de unidad compensa (ver Limitaciones).

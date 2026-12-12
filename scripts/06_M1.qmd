@@ -7,6 +7,7 @@ editor: visual
 ```{r}
 #| include: false
 library(dplyr); library(here); library(rstan); library(ggplot2); library(sf); library(spdep); library(loo); library(bayesplot)
+source(here::here("R", "paleta.R"))
 options(mc.cores = parallel::detectCores())
 rstan_options(auto_write = TRUE)
 ```
@@ -38,7 +39,7 @@ stopifnot(m1@par_dims$beta == ncol(X))   # si falla, m1.rds es una versión viej
 
 ## Diagnóstico de convergencia
 
-Criterio: R̂ \< 1,01 y ESS (bulk y tail) \> 400 (Vehtari et al., 2021).
+Criterio: $\hat R < 1{,}1$ y $N_{\text{eff}} \geq 1\,000$ (bulk y tail).
 
 ```{r}
 mon <- monitor(as.array(m1, pars = c("alpha", "beta", "phi")),
@@ -47,17 +48,18 @@ c(rhat_max = max(mon$Rhat),
   bulk_min = min(mon$Bulk_ESS),
   tail_min = min(mon$Tail_ESS))
 ```
+
 ```{r}
-color_scheme_set("viridis")      # colores bien distintos por cadena
+color_scheme_set(c("#FAD7B5", "#F5B97F", "#F0A868", naranja, "#B35F14", "#7A3D08"))
+colores_cadena <- scale_colour_manual(values = c(naranja, azul, gris, "#7A3D08"))
 
 pars_diag <- c("alpha", "beta[2]", "beta[5]", "phi")
 arr <- as.array(m1, pars = pars_diag)
 
-mcmc_trace(arr)                  # trace plots
-mcmc_rank_overlay(arr)           # gráficos de rangos (Vehtari et al., 2021)
-mcmc_acf(arr, lags = 20)         # autocorrelación, por cadena
+mcmc_trace(arr) + colores_cadena            # trace plots
+mcmc_rank_overlay(arr) + colores_cadena     # gráficos de rangos (Vehtari et al., 2021)
+mcmc_acf(arr, lags = 20)                    # autocorrelación, por cadena
 ```
-
 
 ## Resultados
 
@@ -95,8 +97,8 @@ efectos_estrato <- data.frame(
   mutate(categoria = sub("estrato_modelo", "", categoria))
 
 ggplot(efectos_estrato, aes(x = mediana, y = categoria)) +
-  geom_vline(xintercept = 1, linetype = "dashed") +
-  geom_pointrange(aes(xmin = inf, xmax = sup)) +
+  geom_vline(xintercept = 1, linetype = "dashed", colour = "grey30") +
+  geom_pointrange(aes(xmin = inf, xmax = sup), colour = gris) +   # gris: color del M1 en todos los documentos
   scale_x_log10() +
   labs(x = "Razón de robos frente al estrato 1 (escala log)", y = "Estrato") +
   theme_minimal(base_size = 13)
@@ -121,13 +123,17 @@ mapa_res <- d$capa_m |>                       # ya ordenada como unidad
   select(codigo) |>
   inner_join(residuos, by = c("codigo" = "codigo_barrio"))
 
-ggplot(mapa_res) +
+g_res <- ggplot(mapa_res) +
   geom_sf(aes(fill = log2(pmax(razon, 1/8))), colour = "grey60", linewidth = 0.1) +
   scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
                        limits = c(-3, 3), oob = scales::squish,
                        breaks = -3:3, labels = c("1/8", "1/4", "1/2", "1", "2", "4", "8"),
                        name = "Observado /\nesperado") +
-  theme_void()
+  theme_void(base_size = 14)
+
+g_res
+ggsave(here("resultados", "figuras", "mapa_residuos.png"), g_res,
+       width = 7, height = 6, dpi = 300, bg = "white")
 
 # ¿Los residuos se agrupan en el espacio? (mismo grafo que M3)
 pesos <- mat2listw(d$A, style = "W")
@@ -145,5 +151,4 @@ if (file.exists(ruta_loo_m1)) {
   saveRDS(loo_m1, ruta_loo_m1)
 }
 print(loo_m1)
-
 ```

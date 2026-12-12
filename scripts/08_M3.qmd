@@ -7,6 +7,7 @@ editor: visual
 ```{r}
 #| include: false
 library(here); library(dplyr); library(rstan); library(ggplot2); library(sf); library(loo); library(bayesplot)
+source(here::here("R", "paleta.R"))
 options(mc.cores = parallel::detectCores())
 rstan_options(auto_write = TRUE)
 ```
@@ -41,24 +42,26 @@ stopifnot(m3@par_dims$beta == ncol(X))
 
 ## Diagnóstico de convergencia
 
-Criterio: R̂ \< 1,01 y ESS (bulk y tail) \> 400 (Vehtari et al., 2021).
+Criterio: $\hat R < 1{,}1$ y $N_{\text{eff}} \geq 1\,000$ (bulk y tail).
 
 ```{r}
 mon <- monitor(as.array(m3, pars = c("alpha", "beta", "phi", "sigma", "rho")),
                warmup = 0, print = FALSE)
 c(rhat_max = max(mon$Rhat), bulk_min = min(mon$Bulk_ESS), tail_min = min(mon$Tail_ESS))
 ```
+
 ```{r}
-color_scheme_set("viridis")      # colores bien distintos por cadena
+# Las versiones para el artículo y la exposición (trazas_m3.png y acf_m3.png) se guardan en 11_figuras.R
+color_scheme_set(c("#FAD7B5", "#F5B97F", "#F0A868", naranja, "#B35F14", "#7A3D08"))
+colores_cadena <- scale_colour_manual(values = c(naranja, azul, gris, "#7A3D08"))
 
 pars_diag <- c("alpha", "beta[2]", "beta[5]", "phi", "sigma", "rho")
 arr <- as.array(m3, pars = pars_diag)
 
-mcmc_trace(arr)                  # trace plots
-mcmc_rank_overlay(arr)           # gráficos de rangos (Vehtari et al., 2021)
-mcmc_acf(arr, lags = 20)         # autocorrelación, por cadena
+mcmc_trace(arr) + colores_cadena            # trace plots
+mcmc_rank_overlay(arr) + colores_cadena     # gráficos de rangos (Vehtari et al., 2021)
+mcmc_acf(arr, lags = 20)                    # autocorrelación, por cadena
 ```
-
 
 # 3. Resultados
 
@@ -87,13 +90,17 @@ mapa_ef <- d$capa_m |>                              # fila j = unidad j
   select(codigo) |>
   mutate(ef = ef_med)
 
-ggplot(mapa_ef) +
+g_ef <- ggplot(mapa_ef) +
   geom_sf(aes(fill = ef / log(2)), colour = "grey60", linewidth = 0.1) +
   scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
                        limits = c(-3, 3), oob = scales::squish,
                        breaks = -3:3, labels = c("1/8", "1/4", "1/2", "1", "2", "4", "8"),
                        name = "Efecto de\nunidad") +
-  theme_void()
+  theme_void(base_size = 14)
+
+g_ef
+ggsave(here("resultados", "figuras", "mapa_efectos_m3.png"), g_ef,
+       width = 7, height = 6, dpi = 300, bg = "white")
 ```
 
 # 5. Guardar el LOO
@@ -112,5 +119,4 @@ if (file.exists(ruta_loo_m3)) {
   saveRDS(loo_m3, ruta_loo_m3)
 }
 print(loo_m3)
-
 ```
