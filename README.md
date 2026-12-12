@@ -1,4 +1,29 @@
-# Hurto de motos y estrato socioeconómico en Medellín
+hurto-motos-bayes/
+├── hurto-motos-bayes.Rproj       ← abrir siempre el proyecto desde aquí
+├── R/
+│   └── paleta.R                  ← colores comunes de todas las figuras
+├── datos/
+│   ├── crudos/                   ← datos originales (no están en GitHub, ver abajo)
+│   └── procesados/               ← generados por los documentos (no están en GitHub)
+├── scripts/
+│   ├── 00_descarga_estrato.R     ← descarga la capa de barrios y el estrato por unidad
+│   ├── 01_limpieza.qmd           ← limpieza de la base de hurtos
+│   ├── 02_unidad_analisis.qmd    ← conteos por unidad y año
+│   ├── 03_estrato.qmd            ← estrato de cada unidad
+│   ├── 04_descriptivo.qmd        ← análisis descriptivo, mapa y dependencia espacial
+│   ├── 05_preparacion_modelos.qmd← matriz X, área, grafo de vecinos y factor de escala
+│   ├── 06_M1.qmd                 ← M1: Binomial Negativa
+│   ├── 07_M2.qmd                 ← M2: efecto aleatorio por unidad
+│   ├── 08_M3.qmd                 ← M3: efecto espacial BYM2
+│   ├── 09_resultados.qmd         ← comparación de modelos (LOO, DIC, factor de Bayes) y respuestas
+│   ├── 10_opcional.qmd           ← comparación entre barrios, M3 con INLA y sensibilidad
+│   └── 11_figuras.R              ← figuras del artículo y de la exposición
+├── stan/                         ← programas de Stan (m1_negbin, m2_unidad, m3_bym2 y sus versiones _bf)
+├── resultados/
+│   ├── figuras/                  ← figuras del artículo (fondo blanco)
+│   └── *.rds                     ← modelos ajustados, LOO y bridge sampling (no están en GitHub)
+├── exposicion/                   ← presentaciones en Beamer y sus figuras (fondo oscuro)
+└── exploración/                  ← análisis exploratorios previos, no forman parte del flujo# Hurto de motos y estrato socioeconómico en Medellín
 
 Trabajo final de Estadística Bayesiana. Se estudia cómo varía el número de hurtos de moto entre las unidades territoriales de Medellín (barrios, veredas y zonas especiales) según su estrato socioeconómico, y si existe una estructura espacial en los robos, con datos de 2012 a 2022.
 
